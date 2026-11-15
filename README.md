@@ -20,7 +20,7 @@ There is no shared server API key: every user brings their own Gemini key (free 
 
 ## How to start
 
-1. **Open the app** — the Companion at `/mobile/` (or the landing page at `/`, then "Open app").
+1. **Open the app** — the Companion at `/mobile/` (or the landing page at `/`, then "Open Companion").
 2. **Sign in with Google** — one tap. Google handles sign-in; no password is typed into Jarvis.
 3. **Add your free Gemini key** — Settings → Your Gemini key. Get one free from [Google AI Studio](https://aistudio.google.com/) (Get API key → copy → paste → Save). Your key is encrypted on the server and never shown again.
 4. **Start chatting** — ask questions, take notes, set reminders, get a briefing. Sign in on another device and everything is there.
@@ -29,7 +29,6 @@ There is no shared server API key: every user brings their own Gemini key (free 
 
 - **30 Gemini calls per hour, 100 per day, per user** — a guard against runaway use, even with your own key.
 - **First reply can take a few seconds** — the app wakes up after being idle. Your sign-in and data are unaffected.
-- **No push notifications** — reminders are stored and shown when you open the app.
 
 ## Privacy
 
