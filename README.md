@@ -6,13 +6,13 @@
 
 Jarvis is a personal AI assistant that lives entirely in the cloud. Open the web app, sign in with Google, add your own free Gemini API key, and start chatting. Your chats, notes, memories, and reminders are stored per user in the cloud, so the same account shows the same state on your laptop, phone, or tablet.
 
-There is no shared server API key: every user brings their own Gemini key (free from Google AI Studio), so nobody can spend anyone else's quota.
+There is no shared server API key: every user brings their own Gemini key (free from Google AI Studio), so nobody can spend anyone else’s quota.
 
 ## Features
 
 - **Chat that remembers the thread** — Jarvis keeps your conversation history, so it can follow up and answer in context.
 - **26 tools** — files and notes, reminders, user-approved memory, web search, daily briefing, and browser help on domains you approve.
-- **Companion app** — the app at `/mobile/` (also `/companion/`): chat, voice input, stop control, a 3-step setup wizard, synced chat history, and an installable app.
+- **Companion app** — the app at `/mobile/` (also `/companion/`): chat, voice input with spoken replies and an editable transcript, stop control, a 3-step setup wizard, synced chat history, and an installable app.
 - **Landing page** — a black-hole themed homepage at `/` with live backend status.
 - **Confirmations first** — anything that changes your data asks for your approval before it happens, and every action is logged for you to review.
 - **Chrome extension** — reads the page you choose and summarises it. It works with a local setup only; it does not use the cloud backend yet.
@@ -32,9 +32,10 @@ There is no shared server API key: every user brings their own Gemini key (free 
 
 ## Privacy
 
-- Sign-in is required for everything except the public health check — without it, nothing loads.
+- Sign-in is required for everything except the public health check and the sign-in flow itself — without it, nothing loads.
 - You only ever see your own data. Your chats, notes, memories, and reminders belong to your Google account alone.
 - Your Gemini key is encrypted, never shown again, and never shared with anyone.
+- No telemetry and no background sync. Chat text is sent to Gemini only when you ask, using your own key.
 - Jarvis never asks for your passwords, API keys, or card details in chat — and never submits anything in your name.
 
 ## Things to know
