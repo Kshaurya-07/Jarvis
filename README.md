@@ -18,6 +18,13 @@ There is no shared server API key: every user brings their own Gemini key (free 
 - **Chrome extension** — reads the page you choose and summarises it. It works with a local setup only; it does not use the cloud backend yet.
 - **Safety by design** — Jarvis never submits forms, quizzes, exams, or purchases, and never asks you to share passwords or API keys in chat.
 
+## What's available now — and what's next
+
+- **Available now, in the cloud app** — chat with history, voice input with spoken replies, files and notes, reminders, memory, web search, daily briefing, and browser help on domains you approve.
+- **Available in a local setup** — phone → laptop commands with a one-time pairing code, read-only Gmail & Calendar summaries, and Windows-only tools (app launch, screenshots, system status).
+- **In development** — choosing between several paired devices (one laptop can be paired at a time today).
+- **Planned** — laptop → phone actions, a tablet command flow, and Wi-Fi, volume & brightness controls. Planned means a direction, not a promise.
+
 ## How to start
 
 1. **Open the app** — the Companion at `/mobile/` (or the landing page at `/`, then "Open Companion").
