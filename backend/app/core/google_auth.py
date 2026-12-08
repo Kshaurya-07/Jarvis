@@ -19,6 +19,7 @@ from google.auth.transport.requests import Request as GoogleAuthRequest
 
 from app.core.config import settings
 from app.core.logger import app_logger
+from app.core.user_context import UserIdentity, resolve_user
 
 # Service name for OS Credential Locker / keyring
 KEYRING_SERVICE_NAME = "Jarvis_Google_OAuth"
@@ -205,6 +206,45 @@ class GoogleAuthManager:
             "picture": claims.get("picture"),
         }
 
+    # -- Connectors (Gmail/Calendar) connect flow, cloud-safe --
+    def create_connect_authorization_url(
+        self, redirect_uri: Optional[str] = None
+    ) -> Tuple[str, str, str, str]:
+        """Build the Gmail/Calendar connect URL (read-only scopes).
+
+        Mirrors ``create_login_authorization_url``: returns
+        (auth_url, state, code_verifier, redirect_uri) and the caller
+        stores state+verifier in a *signed cookie* (see app.core.session),
+        not in server memory, so the flow survives Vercel cold starts.
+        Scopes are strictly read-only (gmail.readonly, calendar.readonly),
+        ``access_type=offline`` + ``prompt=consent`` so a refresh token is
+        issued. This is a separate, additional consent from sign-in: users
+        who only want sign-in are never forced into Gmail access.
+        """
+        if not settings.GOOGLE_CLIENT_ID:
+            raise GoogleConfigError(
+                "Google Client ID is not configured. Set GOOGLE_CLIENT_ID and "
+                "GOOGLE_CLIENT_SECRET in your environment. See README.md."
+            )
+        effective_redirect_uri = redirect_uri or settings.GOOGLE_REDIRECT_URI
+        code_verifier, code_challenge = self.generate_pkce_pair()
+        state = secrets.token_urlsafe(32)
+        scopes_str = " ".join(settings.GOOGLE_OAUTH_SCOPES)
+        params = {
+            "client_id": settings.GOOGLE_CLIENT_ID,
+            "redirect_uri": effective_redirect_uri,
+            "response_type": "code",
+            "scope": scopes_str,
+            "access_type": "offline",
+            "prompt": "consent",  # Ensures refresh token is issued
+            "state": state,
+            "code_challenge": code_challenge,
+            "code_challenge_method": "S256",
+        }
+        query = urlencode(params)
+        auth_url = f"https://accounts.google.com/o/oauth2/v2/auth?{query}"
+        return auth_url, state, code_verifier, effective_redirect_uri
+
     def validate_and_consume_state(self, state: str) -> OAuthPendingState:
         """
         Validate and consume the state parameter to prevent replay attacks and CSRF.
@@ -219,22 +259,24 @@ class GoogleAuthManager:
             raise GoogleAuthError("OAuth state has expired. Please initiate authorization again.")
         return pending
 
-    def exchange_code(self, code: str, state: str) -> Dict[str, Any]:
-        """
-        Exchange the authorization code for access and refresh tokens using PKCE verifier.
-        Stores tokens securely in the OS credential store or opt-in fallback.
-        """
-        pending = self.validate_and_consume_state(state)
+    def _exchange_code_for_tokens(
+        self, code: str, code_verifier: str, redirect_uri: str
+    ) -> Dict[str, Any]:
+        """POST an authorization code to Google and return the token JSON.
 
+        Shared by the local flow (``exchange_code``, in-memory state) and
+        the cloud connect flow (``exchange_connect_code``, signed-cookie
+        state). Raises GoogleAuthError on failure; never logs tokens.
+        """
         if not settings.GOOGLE_CLIENT_ID:
             raise GoogleConfigError("GOOGLE_CLIENT_ID is not configured.")
 
         data = {
             "client_id": settings.GOOGLE_CLIENT_ID,
             "code": code,
-            "code_verifier": pending.code_verifier,
+            "code_verifier": code_verifier,
             "grant_type": "authorization_code",
-            "redirect_uri": pending.redirect_uri,
+            "redirect_uri": redirect_uri,
         }
         if settings.GOOGLE_CLIENT_SECRET:
             data["client_secret"] = settings.GOOGLE_CLIENT_SECRET
@@ -246,15 +288,14 @@ class GoogleAuthManager:
                     err_json = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
                     err_desc = err_json.get("error_description", resp.text)
                     raise GoogleAuthError(f"Token exchange failed (HTTP {resp.status_code}): {err_desc}")
-                token_data = resp.json()
+                return resp.json()
         except httpx.RequestError as exc:
             raise GoogleAuthError(f"Network error during token exchange: {str(exc)}") from exc
 
-        # Extract email if id_token is returned (without adding userinfo scope)
+    def _build_token_payload(self, token_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Build the storable token payload from Google's token response."""
         account_email = self._extract_email_from_id_token(token_data.get("id_token"))
-
-        # Prepare payload to store
-        payload = {
+        return {
             "access_token": token_data.get("access_token"),
             "refresh_token": token_data.get("refresh_token"),
             "token_uri": "https://oauth2.googleapis.com/token",
@@ -265,6 +306,17 @@ class GoogleAuthManager:
             "connected_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "expires_in": token_data.get("expires_in"),
         }
+
+    def exchange_code(self, code: str, state: str) -> Dict[str, Any]:
+        """
+        Exchange the authorization code for access and refresh tokens using PKCE verifier.
+        Stores tokens securely in the OS credential store or opt-in fallback.
+        """
+        pending = self.validate_and_consume_state(state)
+        token_data = self._exchange_code_for_tokens(
+            code, pending.code_verifier, pending.redirect_uri
+        )
+        payload = self._build_token_payload(token_data)
 
         # If refresh token was not returned (e.g. user already authorized previously without prompt=consent),
         # try to preserve existing refresh token if available
@@ -279,7 +331,38 @@ class GoogleAuthManager:
 
         return {
             "status": "connected",
-            "account_email": account_email,
+            "account_email": payload.get("account_email"),
+            "scopes": settings.GOOGLE_OAUTH_SCOPES,
+            "storage_backend": self._get_storage_backend_name(),
+        }
+
+    def exchange_connect_code(
+        self, code: str, code_verifier: str, redirect_uri: str,
+        user: Optional[UserIdentity] = None,
+    ) -> Dict[str, Any]:
+        """Exchange a Connectors connect code and store tokens per-user.
+
+        Cloud path for the Gmail/Calendar connect flow: the PKCE verifier
+        comes from the signed state cookie (not server memory), and the
+        tokens are stored encrypted under the *signed-in Jarvis user's*
+        namespace — never under the Google account's own identity, and
+        never in the shared local keyring. If Google returns no refresh
+        token (already authorized), the user's previously stored refresh
+        token is preserved.
+        """
+        u = resolve_user(user)
+        token_data = self._exchange_code_for_tokens(code, code_verifier, redirect_uri)
+        payload = self._build_token_payload(token_data)
+        if not payload.get("refresh_token"):
+            existing = self._load_payload_for(u)
+            if existing and existing.get("refresh_token"):
+                payload["refresh_token"] = existing["refresh_token"]
+        self._save_payload_for(payload, u)
+        self._cached_creds = None
+        app_logger.info("Successfully connected Google account (connectors) for user namespace %s.", u.namespace)
+        return {
+            "status": "connected",
+            "account_email": payload.get("account_email"),
             "scopes": settings.GOOGLE_OAUTH_SCOPES,
             "storage_backend": self._get_storage_backend_name(),
         }
@@ -300,6 +383,10 @@ class GoogleAuthManager:
 
     def _get_storage_backend_name(self) -> str:
         """Return human-readable description of current storage backend."""
+        if settings.CLOUD_MODE:
+            from app.core.google_tokens import storage_backend_name
+
+            return storage_backend_name()
         try:
             kr = keyring.get_keyring()
             if kr and kr.priority > 0:
@@ -390,18 +477,50 @@ class GoogleAuthManager:
         except Exception:
             pass
 
-    def is_connected(self) -> bool:
-        """Check if an authorized Google account is connected."""
-        payload = self._load_raw_payload()
+    # --- per-user payload access (cloud: encrypted store; local: keyring/file) ---
+    def _load_payload_for(self, user: Optional[UserIdentity] = None) -> Optional[Dict[str, Any]]:
+        """Load the token payload for a user.
+
+        In cloud mode the payload lives in the per-user encrypted store
+        (Neon Postgres), scoped to the signed-in Jarvis user's namespace.
+        Locally the single-user keyring/file is used (unchanged behaviour).
+        """
+        if settings.CLOUD_MODE:
+            from app.core.google_tokens import load_google_tokens
+
+            return load_google_tokens(resolve_user(user))
+        return self._load_raw_payload()
+
+    def _save_payload_for(self, payload: Dict[str, Any], user: Optional[UserIdentity] = None) -> None:
+        """Save the token payload for a user (cloud: encrypted per-user store)."""
+        if settings.CLOUD_MODE:
+            from app.core.google_tokens import save_google_tokens
+
+            save_google_tokens(resolve_user(user), payload)
+            return
+        self._save_raw_payload(payload)
+
+    def _delete_payload_for(self, user: Optional[UserIdentity] = None) -> None:
+        """Delete the token payload for a user (cloud: per-user encrypted store)."""
+        if settings.CLOUD_MODE:
+            from app.core.google_tokens import delete_google_tokens
+
+            delete_google_tokens(resolve_user(user))
+            return
+        self._delete_raw_payload()
+
+    def is_connected(self, user: Optional[UserIdentity] = None) -> bool:
+        """Check if an authorized Google account is connected (for this user)."""
+        payload = self._load_payload_for(user)
         return bool(payload and (payload.get("refresh_token") or payload.get("access_token")))
 
-    def get_credentials(self) -> Credentials:
+    def get_credentials(self, user: Optional[UserIdentity] = None) -> Credentials:
         """
         Retrieve valid Google OAuth Credentials, automatically refreshing if expired.
         Raises GoogleAuthRequiredError if not connected.
         Raises GoogleTokenRevokedError if refresh fails.
         """
-        payload = self._load_raw_payload()
+        payload = self._load_payload_for(user)
         if not payload or not (payload.get("refresh_token") or payload.get("access_token")):
             raise GoogleAuthRequiredError(
                 "Google account is not connected. Please connect via /api/auth/google/url."
@@ -423,7 +542,7 @@ class GoogleAuthManager:
                     creds.refresh(GoogleAuthRequest())
                     # Update saved access token
                     payload["access_token"] = creds.token
-                    self._save_raw_payload(payload)
+                    self._save_payload_for(payload, user)
                 except Exception as exc:
                     # Only an explicit revocation / invalid grant means the
                     # stored credentials are dead: delete them then. A
@@ -437,7 +556,7 @@ class GoogleAuthManager:
                         pass
                     combined = f"{err_text} {error_details}"
                     if "invalid_grant" in combined or "revoked" in combined:
-                        self._delete_raw_payload()
+                        self._delete_payload_for(user)
                         self._cached_creds = None
                         raise GoogleTokenRevokedError(
                             f"Google OAuth token has expired or been revoked: {str(exc)}. "
@@ -456,12 +575,13 @@ class GoogleAuthManager:
 
         return creds
 
-    def disconnect(self) -> Dict[str, Any]:
+    def disconnect(self, user: Optional[UserIdentity] = None) -> Dict[str, Any]:
         """
         Disconnect Google account: revoke the token with Google servers and
         erase credentials from the OS credential store and fallback storage.
+        In cloud mode only this user's tokens are revoked and deleted.
         """
-        payload = self._load_raw_payload()
+        payload = self._load_payload_for(user)
         token_to_revoke = None
         if payload:
             token_to_revoke = payload.get("refresh_token") or payload.get("access_token")
@@ -480,19 +600,19 @@ class GoogleAuthManager:
             except Exception as e:
                 app_logger.warning("Google token revocation request error: %s", e)
 
-        # Delete local credentials
-        self._delete_raw_payload()
+        # Delete credentials (per-user in cloud mode, local store otherwise)
+        self._delete_payload_for(user)
         self._cached_creds = None
 
         return {
             "status": "disconnected",
-            "message": "Google account successfully disconnected and local tokens deleted.",
+            "message": "Google account successfully disconnected and tokens deleted.",
             "revoked_remotely": revoked_remotely,
         }
 
-    def get_status(self) -> Dict[str, Any]:
-        """Return public status of Google OAuth integration."""
-        payload = self._load_raw_payload()
+    def get_status(self, user: Optional[UserIdentity] = None) -> Dict[str, Any]:
+        """Return public status of Google OAuth integration (for this user)."""
+        payload = self._load_payload_for(user)
         if not payload or not (payload.get("refresh_token") or payload.get("access_token")):
             return {
                 "connected": False,

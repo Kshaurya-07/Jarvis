@@ -2,6 +2,7 @@ import datetime
 from typing import Any, Dict, List, Optional
 from googleapiclient.discovery import build
 
+from app.core.byok import load_user_key
 from app.core.config import settings
 from app.core.google_auth import (
     google_auth_manager,
@@ -9,6 +10,7 @@ from app.core.google_auth import (
     GoogleTokenRevokedError,
 )
 from app.core.logger import app_logger
+from app.core.user_context import UserIdentity, resolve_user
 from app.tools.base import ToolResult
 
 
@@ -32,12 +34,15 @@ def list_calendar_events(
     time_max: Optional[str] = None,
     max_results: int = 10,
     calendar_id: str = "primary",
+    user: Optional[UserIdentity] = None,
 ) -> ToolResult:
     """
     Read-only tool to list upcoming Google Calendar events within a specified date range.
     Strictly read-only: does not create, update, or delete calendar events.
+    Reads the *caller's own* connected Calendar (per-user tokens).
     """
-    if not google_auth_manager.is_connected():
+    u = resolve_user(user)
+    if not google_auth_manager.is_connected(user=u):
         return ToolResult(
             success=False,
             error=(
@@ -63,7 +68,7 @@ def list_calendar_events(
     max_results = max(1, min(int(max_results), settings.MAX_CALENDAR_RESULTS))
 
     try:
-        creds = google_auth_manager.get_credentials()
+        creds = google_auth_manager.get_credentials(user=u)
         service = build("calendar", "v3", credentials=creds, cache_discovery=False)
 
         events_result = service.events().list(
@@ -112,13 +117,18 @@ def summarize_calendar_events(
     time_min: Optional[str] = None,
     time_max: Optional[str] = None,
     calendar_id: str = "primary",
+    user: Optional[UserIdentity] = None,
 ) -> ToolResult:
     """
     Read-only tool to summarize Google Calendar events across a date range using Gemini.
     Explicitly discloses that calendar details are transmitted to Gemini for summarization.
     Does not store event titles, descriptions, or attendees in persistent memory or audit logs.
+    Reads the *caller's own* connected Calendar and summarizes with the
+    caller's own Gemini key (BYOK); without a key the deterministic
+    fallback summary is used.
     """
-    if not google_auth_manager.is_connected():
+    u = resolve_user(user)
+    if not google_auth_manager.is_connected(user=u):
         return ToolResult(
             success=False,
             error="Google account is not connected. Please connect via /api/auth/google/url.",
@@ -129,6 +139,7 @@ def summarize_calendar_events(
         time_max=time_max,
         max_results=settings.MAX_CALENDAR_RESULTS,
         calendar_id=calendar_id,
+        user=u,
     )
     if not list_res.success:
         return list_res
@@ -149,7 +160,7 @@ def summarize_calendar_events(
             },
         )
 
-    summary_text = _generate_calendar_gemini_summary(events)
+    summary_text = _generate_calendar_gemini_summary(events, user=u)
 
     return ToolResult(
         success=True,
@@ -165,9 +176,17 @@ def summarize_calendar_events(
     )
 
 
-def _generate_calendar_gemini_summary(events: List[Dict[str, Any]]) -> str:
-    """Generate a clean schedule overview using Gemini, with a deterministic fallback."""
-    if not settings.GEMINI_API_KEY:
+def _generate_calendar_gemini_summary(
+    events: List[Dict[str, Any]], user: Optional[UserIdentity] = None
+) -> str:
+    """Generate a clean schedule overview using Gemini, with a deterministic fallback.
+
+    Uses the *caller's own* BYOK Gemini key (``settings.GEMINI_API_KEY``
+    is a legacy server key, ignored since Phase 12 BYOK — in cloud mode
+    it is unset, so summarize previously always fell back).
+    """
+    api_key = load_user_key(user)
+    if not api_key:
         lines = ["Upcoming Schedule Overview:"]
         for ev in events:
             loc = f" at {ev['location']}" if ev.get("location") else ""
@@ -176,7 +195,7 @@ def _generate_calendar_gemini_summary(events: List[Dict[str, Any]]) -> str:
 
     try:
         from google import genai
-        client = genai.Client(api_key=settings.GEMINI_API_KEY)
+        client = genai.Client(api_key=api_key)
 
         formatted_events = []
         for idx, ev in enumerate(events, 1):

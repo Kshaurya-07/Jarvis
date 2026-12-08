@@ -68,6 +68,17 @@ def _fernet():
     return Fernet(_encryption_key())
 
 
+def fernet():
+    """Public Fernet instance (same key derivation as BYOK).
+
+    Shared by other per-user encrypted stores (e.g. Google OAuth tokens)
+    so there is exactly one encryption-key derivation in the codebase.
+    Rotating SESSION_SECRET / KEY_ENCRYPTION_KEY invalidates everything
+    encrypted with it, BYOK keys and Google tokens alike.
+    """
+    return _fernet()
+
+
 def _hint(api_key: str) -> str:
     return f"…{api_key[-4:]}" if len(api_key) >= 4 else "…????"
 

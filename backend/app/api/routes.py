@@ -1,7 +1,7 @@
 import sys
 import time
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from app import __version__
 from app.api.schemas import (
@@ -241,20 +241,6 @@ async def require_user(request: Request) -> UserIdentity:
         ),
         headers={"WWW-Authenticate": "Bearer"},
     )
-
-
-def _cloud_gmail_unavailable() -> None:
-    """Gmail/Calendar read-only access is local-mode only (single-owner
-    keyring tokens). In cloud mode per-user Gmail tokens are not built yet."""
-    if settings.CLOUD_MODE:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=(
-                "Gmail and Calendar are not available in cloud mode yet: they still "
-                "use the laptop owner's single Google connection. Sign-in, chat, "
-                "notes, memories and reminders work in the cloud."
-            ),
-        )
 
 
 # Auth policy (Phase 12, cloud-first): every endpoint in this router
@@ -950,14 +936,37 @@ async def chat_history(
 # --- Phase 6: Google OAuth, Gmail & Google Calendar Endpoints ---
 
 @router.get("/auth/google/url", response_model=GoogleAuthUrlResponse, tags=["Google Auth"])
-async def get_google_auth_url(redirect_uri: Optional[str] = Query(None), user: UserIdentity = Depends(require_user)) -> GoogleAuthUrlResponse:
+async def get_google_auth_url(
+    response: Response,
+    redirect_uri: Optional[str] = Query(None),
+    user: UserIdentity = Depends(require_user),
+) -> GoogleAuthUrlResponse:
     """
     Generate a Google OAuth 2.0 authorization URL using PKCE (S256) and anti-CSRF state.
     User visits this URL in a browser to grant read-only Gmail and Calendar permissions.
+
+    This is a separate, additional consent from sign-in: users who only
+    want sign-in are never forced into Gmail access.
+
+    Cloud mode stores the PKCE verifier + state in a signed cookie (the
+    serverless function may cold-start before the callback); local mode
+    keeps the existing in-memory pending state.
     """
-    _cloud_gmail_unavailable()
     try:
-        auth_url, state = google_auth_manager.create_authorization_url(redirect_uri=redirect_uri)
+        if settings.CLOUD_MODE:
+            auth_url, state, code_verifier, effective_redirect_uri = (
+                google_auth_manager.create_connect_authorization_url(redirect_uri=redirect_uri)
+            )
+            state_token = create_oauth_state_token(
+                state, code_verifier, effective_redirect_uri, flow="gmail"
+            )
+            response.set_cookie(
+                "jarvis_google_oauth_state", state_token, max_age=600,
+                path="/api/auth/google/callback", httponly=True,
+                secure=settings.CLOUD_MODE, samesite="lax",
+            )
+        else:
+            auth_url, state = google_auth_manager.create_authorization_url(redirect_uri=redirect_uri)
         return GoogleAuthUrlResponse(
             auth_url=auth_url,
             state=state,
@@ -975,56 +984,86 @@ async def google_auth_callback(
     code: Optional[str] = Query(None),
     state: Optional[str] = Query(None),
     error: Optional[str] = Query(None),
+    format: Optional[str] = Query(None),
     user: UserIdentity = Depends(require_user),
 ):
     """
     OAuth 2.0 redirect callback endpoint.
     Verifies state token, exchanges code for tokens via PKCE, and stores refresh token securely.
     Rate-limited against brute-force state/code manipulation.
+
+    In cloud mode the PKCE verifier comes from the signed state cookie
+    (flow="gmail") and tokens are stored encrypted under the signed-in
+    user's namespace. A browser flow redirects to the Companion with
+    ``?google=connected`` (or ``?google=error``); ``?format=json`` keeps
+    the JSON response for API callers. Local mode keeps the existing
+    JSON behaviour.
     """
-    _cloud_gmail_unavailable()
+    from fastapi.responses import RedirectResponse
+
     auth_rate_limiter.check_request(request)
 
+    def _fail(detail: str, status_code: int = status.HTTP_400_BAD_REQUEST):
+        """Fail this callback: JSON for API callers, Companion redirect for browsers (cloud only)."""
+        auth_rate_limiter.record_failure(request)
+        if settings.CLOUD_MODE and format != "json":
+            return RedirectResponse(url=f"{settings.FRONTEND_URL}/mobile/?google=error", status_code=303)
+        raise HTTPException(status_code=status_code, detail=detail)
+
     if error:
-        auth_rate_limiter.record_failure(request)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Google authorization error returned: {error}",
-        )
+        return _fail(f"Google authorization error returned: {error}")
     if not code or not state:
-        auth_rate_limiter.record_failure(request)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Missing required 'code' or 'state' parameter in OAuth callback.",
-        )
+        return _fail("Missing required 'code' or 'state' parameter in OAuth callback.")
 
     try:
-        result = google_auth_manager.exchange_code(code=code, state=state)
-        return {
+        if settings.CLOUD_MODE:
+            payload = verify_oauth_state_token(
+                request.cookies.get("jarvis_google_oauth_state") or "", flow="gmail"
+            )
+            if not payload or payload.get("state") != state:
+                return _fail(
+                    "Invalid or expired Google authorization state. "
+                    "Please try connecting again."
+                )
+            result = google_auth_manager.exchange_connect_code(
+                code=code,
+                code_verifier=payload["code_verifier"],
+                redirect_uri=payload["redirect_uri"],
+                user=user,
+            )
+        else:
+            result = google_auth_manager.exchange_code(code=code, state=state)
+
+        body = {
             "status": "connected",
             "message": "Google account successfully connected with read-only Gmail and Calendar access.",
             "account_email": result.get("account_email"),
             "storage_backend": result.get("storage_backend"),
             "scopes": result.get("scopes"),
         }
+        if settings.CLOUD_MODE and format != "json":
+            resp = RedirectResponse(url=f"{settings.FRONTEND_URL}/mobile/?google=connected", status_code=303)
+            resp.delete_cookie("jarvis_google_oauth_state", path="/api/auth/google/callback")
+            return resp
+        return body
+    except HTTPException:
+        # _fail() raises HTTPException for API callers; never wrap it again.
+        raise
     except GoogleAuthError as e:
-        auth_rate_limiter.record_failure(request)
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        return _fail(str(e))
     except RuntimeError as e:
-        auth_rate_limiter.record_failure(request)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+        return _fail(str(e), status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
     except Exception as e:
-        auth_rate_limiter.record_failure(request)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"OAuth exchange failed: {e}")
+        return _fail(f"OAuth exchange failed: {e}", status_code=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 @router.post("/auth/google/disconnect", response_model=GoogleDisconnectResponse, tags=["Google Auth"])
 async def disconnect_google(user: UserIdentity = Depends(require_user)) -> GoogleDisconnectResponse:
     """
-    Disconnect Google account: revokes tokens with Google and erases local credentials.
+    Disconnect Google account: revokes tokens with Google and erases credentials.
+    In cloud mode only this user's tokens are revoked and deleted.
     """
-    _cloud_gmail_unavailable()
-    res = google_auth_manager.disconnect()
+    res = google_auth_manager.disconnect(user=user)
     return GoogleDisconnectResponse(
         status=res.get("status", "disconnected"),
         message=res.get("message", "Google account disconnected."),
@@ -1036,17 +1075,9 @@ async def disconnect_google(user: UserIdentity = Depends(require_user)) -> Googl
 async def get_google_status(user: UserIdentity = Depends(require_user)) -> GoogleAuthStatusResponse:
     """
     Check current Google account connection status and storage backend.
+    In cloud mode this reads the signed-in user's own encrypted tokens.
     """
-    if settings.CLOUD_MODE:
-        return GoogleAuthStatusResponse(
-            connected=False,
-            account_email=None,
-            scopes=[],
-            storage_backend="Not available in cloud mode",
-            connected_at=None,
-            read_only=True,
-        )
-    st = google_auth_manager.get_status()
+    st = google_auth_manager.get_status(user=user)
     return GoogleAuthStatusResponse(
         connected=st["connected"],
         account_email=st.get("account_email"),
@@ -1065,10 +1096,9 @@ async def list_gmail_messages_endpoint(
 ) -> GmailListResponse:
     """
     List recent Gmail messages with metadata (Sender, Subject, Date, Snippet).
-    Strictly read-only.
+    Strictly read-only. Uses the signed-in user's own connected Gmail account.
     """
-    _cloud_gmail_unavailable()
-    res = list_gmail_messages(max_results=max_results, query=query)
+    res = list_gmail_messages(max_results=max_results, query=query, user=user)
     if not res.success:
         status_code = status.HTTP_400_BAD_REQUEST if "not connected" in res.error.lower() else status.HTTP_500_INTERNAL_SERVER_ERROR
         raise HTTPException(status_code=status_code, detail=res.error)
@@ -1087,13 +1117,14 @@ async def summarize_gmail_endpoint(req: GmailSummarizeRequest, user: UserIdentit
     """
     Summarize selected or recent Gmail messages using Gemini.
     Discloses that email text is sent to Gemini. Never stores email bodies in memory or logs.
+    Uses the signed-in user's own connected Gmail account.
     """
-    _cloud_gmail_unavailable()
     res = summarize_gmail_messages(
         message_ids=req.message_ids,
         max_results=req.max_results,
         query=req.query,
         custom_instructions=req.custom_instructions,
+        user=user,
     )
     if not res.success:
         status_code = status.HTTP_400_BAD_REQUEST if "not connected" in res.error.lower() else status.HTTP_500_INTERNAL_SERVER_ERROR
@@ -1119,14 +1150,14 @@ async def list_calendar_events_endpoint(
 ) -> CalendarListResponse:
     """
     List upcoming Google Calendar events for a date range.
-    Strictly read-only.
+    Strictly read-only. Uses the signed-in user's own connected Calendar.
     """
-    _cloud_gmail_unavailable()
     res = list_calendar_events(
         time_min=time_min,
         time_max=time_max,
         max_results=max_results,
         calendar_id=calendar_id,
+        user=user,
     )
     if not res.success:
         status_code = status.HTTP_400_BAD_REQUEST if ("not connected" in res.error.lower() or "invalid" in res.error.lower()) else status.HTTP_500_INTERNAL_SERVER_ERROR
@@ -1147,12 +1178,13 @@ async def summarize_calendar_endpoint(req: CalendarSummarizeRequest, user: UserI
     """
     Summarize Google Calendar events across a date range using Gemini.
     Discloses that event details are sent to Gemini. Never stores event titles in memory or logs.
+    Uses the signed-in user's own connected Calendar.
     """
-    _cloud_gmail_unavailable()
     res = summarize_calendar_events(
         time_min=req.time_min,
         time_max=req.time_max,
         calendar_id=req.calendar_id,
+        user=user,
     )
     if not res.success:
         status_code = status.HTTP_400_BAD_REQUEST if "not connected" in res.error.lower() else status.HTTP_500_INTERNAL_SERVER_ERROR

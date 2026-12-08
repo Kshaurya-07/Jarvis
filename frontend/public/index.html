@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="description" content="Jarvis is a personal AI companion that lives in the cloud — sign in with Google, add your own free Gemini key, and chat from any device. Cloud-first, permission-gated, and honest about what works today.">
+  <meta name="description" content="Jarvis is a voice-first personal AI companion that lives in the cloud — talk to it like the JARVIS in the movies, connect Gmail and Calendar with your permission, and chat from any device. Cloud-first, permission-gated, and honest about what works today.">
   <meta name="theme-color" content="#000000">
   <title>Jarvis — One companion. Every device.</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='16' fill='%23000000'/%3E%3Ccircle cx='16' cy='16' r='11' fill='none' stroke='%23f2ede4' stroke-width='1.5'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%234d6bff'/%3E%3C/svg%3E">
   <link rel="canonical" href="https://jarvis-kumar-shaurya.vercel.app/">
   <meta property="og:title" content="Jarvis — One companion. Every device.">
-  <meta property="og:description" content="Jarvis is a personal AI companion that lives in the cloud — sign in with Google, add your own free Gemini key, and chat from any device.">
+  <meta property="og:description" content="Jarvis is a voice-first personal AI companion that lives in the cloud — talk to it like the JARVIS in the movies, connect Gmail and Calendar with your permission, and chat from any device.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://jarvis-kumar-shaurya.vercel.app/">
   <meta name="twitter:card" content="summary">
@@ -75,8 +75,11 @@
           <p class="hero-pill"><span class="pill-new">New</span> Cloud-first · Sign in with Google, chat from anywhere</p>
           <h1>One companion.<br>Every device.</h1>
           <p class="lede">Jarvis is a personal AI companion that lives in the cloud — nothing
-            on your laptop. Give a command on your phone, your laptop, or your
-            tablet; your chats, notes and reminders follow your account everywhere.</p>
+            on your laptop. Talk to it like the JARVIS in the movies: voice-first,
+            conversational, proactive. One account, every device — your chats,
+            notes and reminders follow you to your phone, laptop and tablet,
+            and a command given on one device is meant to run on another, with
+            your permission. The roadmap below says plainly what is ready and what is not.</p>
           <div class="hero-ctas">
             <a class="btn btn-primary" href="/mobile/">Open Companion</a>
             <a class="btn btn-ghost" href="#how">See how it works</a>
@@ -117,7 +120,7 @@
 
           <dl class="telemetry-list">
             <div><dt>Tools in the registry</dt><dd>26</dd></div>
-            <div><dt>Tests in the suite</dt><dd>218</dd></div>
+            <div><dt>Tests in the suite</dt><dd>229</dd></div>
             <div><dt>Steps in every task</dt><dd>4</dd></div>
             <div><dt>Cloud relay</dt><dd>None</dd></div>
           </dl>
@@ -181,9 +184,10 @@
       <div class="wrap">
         <p class="eyebrow"><span class="eyebrow-num">01</span> · Why Jarvis exists</p>
         <p class="statement-text" id="statement-text">The device you speak to should not have to be the device
-          that does the work. Jarvis understands the request, picks the permitted
-          device, explains what it plans to do, does only what is allowed — and
-          says so plainly when something is not built yet.</p>
+          that does the work. Jarvis listens — voice-first, conversational — understands
+          the request, picks the permitted device, explains what it plans to do, does
+          only what is allowed, and tells you proactively when something needs your
+          attention — and says so plainly when something is not built yet.</p>
 
         <div class="stats-grid reveal">
           <div class="stat">
@@ -191,8 +195,8 @@
             <p class="stat-label">Tools in the registry — files, reminders, memory, search, browser, device status and read-only Google</p>
           </div>
           <div class="stat">
-            <p class="stat-num"><span class="count-up" data-count="218">218</span></p>
-            <p class="stat-label">Tests in the suite — 196 passed, 22 skipped on platforms they do not apply to</p>
+            <p class="stat-num"><span class="count-up" data-count="229">229</span></p>
+            <p class="stat-label">Tests in the suite — 207 passed, 22 skipped on platforms they do not apply to</p>
           </div>
           <div class="stat">
             <p class="stat-num"><span class="count-up" data-count="4">4</span></p>
@@ -340,7 +344,7 @@
             <li><div class="compare-row-head"><span>Files, notes &amp; memory</span><span class="badge badge-available">Available</span></div><div class="bar" style="--w:100%"><span></span></div><p class="bar-label">7 tools — list &amp; read files, create &amp; search notes, remember, forget, list memories</p></li>
             <li><div class="compare-row-head"><span>Reminders, anywhere</span><span class="badge badge-available">Available</span></div><div class="bar" style="--w:57%"><span></span></div><p class="bar-label">4 tools — create, list, complete, delete, stored in the cloud per account</p></li>
             <li><div class="compare-row-head"><span>Device &amp; screen help</span><span class="badge badge-local">Local only</span></div><div class="bar" style="--w:86%"><span></span></div><p class="bar-label">6 tools — app launch, battery, storage, memory, screenshots; local mode only (Windows) — the cloud app declines these</p></li>
-            <li><div class="compare-row-head"><span>Read-only Gmail &amp; Calendar summaries</span><span class="badge badge-local">Local only</span></div><div class="bar" style="--w:57%"><span></span></div><p class="bar-label">4 tools — Google sign-in with read-only scopes. Not in the cloud yet — local mode only. Jarvis cannot send mail or edit events</p></li>
+            <li><div class="compare-row-head"><span>Read-only Gmail &amp; Calendar summaries</span><span class="badge badge-permission">Requires permission</span></div><div class="bar" style="--w:57%"><span></span></div><p class="bar-label">4 tools — connect in the Companion: Settings → Connectors. Google sign-in with read-only scopes, tokens encrypted per account. Jarvis cannot send mail or edit events</p></li>
           </ul>
         </div>
 
@@ -369,6 +373,10 @@
         <div class="tab-panel" id="tab-planned" role="tabpanel" aria-labelledby="tabbtn-planned" hidden>
           <p class="tab-intro">Directions, not promises. Nothing here is claimed as ready until it is implemented and tested.</p>
           <ul class="compare-rows">
+            <li><div class="compare-row-head"><span>Universal device relay — a command on one device runs on another</span><span class="badge badge-planned">Planned</span></div><div class="bar bar-planned" style="--w:0%"><span></span></div><p class="bar-label">One account, every device: a command from your phone in class runs on the laptop in your room. Needs the cross-device relay — not built yet</p></li>
+            <li><div class="compare-row-head"><span>Virtual human companion — a mind and a face</span><span class="badge badge-planned">Planned</span></div><div class="bar bar-planned" style="--w:0%"><span></span></div><p class="bar-label">A human-like mind that does what you tell it, with a visual human-like face and avatar. The mind is Jarvis today; the face is planned</p></li>
+            <li><div class="compare-row-head"><span>Voice-first, always listening (wake-word)</span><span class="badge badge-planned">Planned</span></div><div class="bar bar-planned" style="--w:0%"><span></span></div><p class="bar-label">Talk to Jarvis any time, hands-free, like the JARVIS in the movies. Push-to-talk voice works today; the wake-word is planned</p></li>
+            <li><div class="compare-row-head"><span>Smart-home controls</span><span class="badge badge-planned">Planned</span></div><div class="bar bar-planned" style="--w:0%"><span></span></div><p class="bar-label">Lights, fans and home devices, with your permission. Not built yet</p></li>
             <li><div class="compare-row-head"><span>Laptop → phone actions</span><span class="badge badge-planned">Planned</span></div><div class="bar bar-planned" style="--w:0%"><span></span></div><p class="bar-label">Reminders and actions on the phone from the laptop</p></li>
             <li><div class="compare-row-head"><span>Tablet as a command source</span><span class="badge badge-planned">Planned</span></div><div class="bar bar-planned" style="--w:0%"><span></span></div><p class="bar-label">The companion web app opens in a tablet browser; a dedicated flow is planned</p></li>
             <li><div class="compare-row-head"><span>Wi-Fi, volume &amp; brightness controls</span><span class="badge badge-planned">Planned</span></div><div class="bar bar-planned" style="--w:0%"><span></span></div><p class="bar-label">Interfaces exist in code; the features are not implemented</p></li>
@@ -584,8 +592,8 @@
 
         <div class="privacy-grid reveal">
           <article class="card"><h3>Cloud by design</h3><p>Jarvis lives in the cloud: sign in with Google, add your own free Gemini key, and everything — chats, notes, reminders, memories — syncs across your devices. There is no telemetry and no background sync.</p></article>
-          <article class="card"><h3>Permissions first</h3><p>Apps can only be launched from an allowlist, files only inside approved folders, and browser actions only on domains you approve. Sensitive fields — passwords, cards, tokens — are never read or filled.</p></article>
-          <article class="card"><h3>What leaves your account</h3><p>Chat text and the content you ask to summarise are sent to Gemini using <em>your own</em> Gemini key; search queries go to your chosen search provider; Gmail and Calendar data (local mode) goes to Gemini only when you ask for a summary, and only after you sign in with Google. Passwords are never stored; your Gemini key is stored encrypted and never shown again.</p></article>
+          <article class="card"><h3>Permissions first</h3><p>Jarvis takes your permission for every action. Apps can only be launched from an allowlist, files only inside approved folders, and browser actions only on domains you approve. Connectors are granted one at a time — Jarvis only reads the apps you connect — and you control how much access each one gets. Sensitive fields — passwords, cards, tokens — are never read or filled.</p></article>
+          <article class="card"><h3>What leaves your account</h3><p>Chat text and the content you ask to summarise are sent to Gemini using <em>your own</em> Gemini key; search queries go to your chosen search provider; Gmail and Calendar data goes to Gemini only when you ask for a summary, and only after you connect them in Settings → Connectors. Passwords are never stored; your Gemini key and your Google connection are stored encrypted and never shown again.</p></article>
         </div>
       </div>
     </section>
@@ -620,12 +628,15 @@
           <article class="card access-card">
             <p class="card-kicker">Roadmap</p>
             <h3>Planned Multi-device</h3>
-            <p>Choosing between several paired devices, laptop-to-phone actions, and a
-              tablet command flow. These are directions on the roadmap, not promises.</p>
+            <p>One account, every device — a command from your phone runs on your laptop,
+              with your permission. Choosing between several paired devices, laptop-to-phone
+              actions, and a tablet command flow. These are directions on the roadmap, not promises.</p>
             <ul class="access-list">
+              <li>Universal device relay (phone → laptop) — planned</li>
               <li>Multi-device picker — in development</li>
               <li>Laptop → phone actions — planned</li>
               <li>Tablet command flow — planned</li>
+              <li>Virtual human companion (mind + face) — planned</li>
             </ul>
             <a class="btn btn-ghost" href="#compare">See what’s planned</a>
           </article>
@@ -640,7 +651,11 @@
             <tbody>
               <tr><td>Phone → laptop commands (chat, tools, voice)</td><td><span class="badge badge-available">Available</span></td><td>Local pairing over Tailscale with a one-time code — not part of the cloud app.</td></tr>
               <tr><td>Voice input, editable transcript, spoken replies</td><td><span class="badge badge-available">Available</span></td><td>Browser speech recognition; audio stays on-device.</td></tr>
-              <tr><td>Read-only Gmail &amp; Calendar summaries</td><td><span class="badge badge-permission">Requires permission</span></td><td>Google sign-in with read-only scopes.</td></tr>
+              <tr><td>Read-only Gmail &amp; Calendar summaries</td><td><span class="badge badge-permission">Requires permission</span></td><td>Connect in the Companion: Settings → Connectors. Google sign-in with read-only scopes; tokens encrypted per account.</td></tr>
+              <tr><td>Universal device relay — command on one device, runs on another</td><td><span class="badge badge-planned">Planned</span></td><td>The core of the vision: a command from your phone in class runs on the laptop in your room.</td></tr>
+              <tr><td>Virtual human companion — a mind and a face</td><td><span class="badge badge-planned">Planned</span></td><td>The mind is Jarvis today; a visual human-like face and avatar are planned.</td></tr>
+              <tr><td>Voice-first, always listening (wake-word)</td><td><span class="badge badge-planned">Planned</span></td><td>Push-to-talk voice is available today; the wake-word is planned.</td></tr>
+              <tr><td>Smart-home controls</td><td><span class="badge badge-planned">Planned</span></td><td>With your permission; not built yet.</td></tr>
               <tr><td>Choosing between several paired devices</td><td><span class="badge badge-indev">In development</span></td><td>One laptop can be paired at a time today.</td></tr>
               <tr><td>Laptop → phone actions (e.g. reminders on your phone)</td><td><span class="badge badge-planned">Planned</span></td><td>Needs a phone companion that can receive actions.</td></tr>
               <tr><td>Tablet as a command source</td><td><span class="badge badge-planned">Planned</span></td><td>The companion web app opens in a tablet browser; a dedicated flow is planned.</td></tr>

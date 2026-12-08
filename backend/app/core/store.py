@@ -75,6 +75,13 @@ CREATE TABLE IF NOT EXISTS jarvis_user_keys (
     key_hint TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS jarvis_google_tokens (
+    user_ns TEXT PRIMARY KEY REFERENCES jarvis_users(user_ns) ON DELETE CASCADE,
+    encrypted_payload BYTEA NOT NULL,
+    account_email TEXT,
+    scopes TEXT,
+    connected_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS jarvis_chat_history (
     id BIGSERIAL PRIMARY KEY,
     user_ns TEXT NOT NULL REFERENCES jarvis_users(user_ns) ON DELETE CASCADE,
@@ -172,6 +179,24 @@ class UserStore:
         raise NotImplementedError
 
     def delete_key(self, user: UserIdentity) -> bool:
+        raise NotImplementedError
+
+    # -- Google OAuth tokens (Gmail/Calendar connectors, read-only scopes) --
+    # Same shape as the BYOK key: one Fernet-encrypted blob per user plus
+    # public meta (account email, scopes, connected time) for status
+    # displays that must not decrypt. Tokens are never returned, logged,
+    # or included in exports. Disconnect (not data wipe) removes them.
+    def save_google_tokens(self, user: UserIdentity, encrypted: bytes,
+                           account_email: Optional[str], scopes: List[str]) -> None:
+        raise NotImplementedError
+
+    def load_google_tokens(self, user: UserIdentity) -> Optional[bytes]:
+        raise NotImplementedError
+
+    def google_tokens_meta(self, user: UserIdentity) -> Optional[Dict[str, Any]]:
+        raise NotImplementedError
+
+    def delete_google_tokens(self, user: UserIdentity) -> bool:
         raise NotImplementedError
 
     # -- chat history (cross-device sync) --
@@ -353,6 +378,48 @@ class FileUserStore(UserStore):
         paths = user_paths(user)
         removed = False
         for p in (paths.gemini_key_file, paths.gemini_key_meta_file):
+            if p.exists():
+                p.unlink()
+                removed = True
+        return removed
+
+    # Google OAuth tokens (file backend: 0600 files, same as the BYOK key)
+    def save_google_tokens(self, user, encrypted, account_email, scopes):
+        paths = user_paths(user)
+        paths.data_dir.mkdir(parents=True, exist_ok=True)
+        import os
+
+        fd = os.open(str(paths.google_tokens_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(encrypted)
+        with open(paths.google_tokens_meta_file, "w", encoding="utf-8") as f:
+            json.dump({"account_email": account_email, "scopes": list(scopes or []),
+                       "connected_at": _utcnow_iso()}, f)
+
+    def load_google_tokens(self, user):
+        p = user_paths(user).google_tokens_file
+        if not p.exists():
+            return None
+        try:
+            return p.read_bytes()
+        except Exception:
+            return None
+
+    def google_tokens_meta(self, user):
+        p = user_paths(user).google_tokens_meta_file
+        if not p.exists():
+            return None
+        try:
+            with open(p, encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
+    def delete_google_tokens(self, user):
+        paths = user_paths(user)
+        removed = False
+        for p in (paths.google_tokens_file, paths.google_tokens_meta_file):
             if p.exists():
                 p.unlink()
                 removed = True
@@ -765,6 +832,45 @@ class PostgresUserStore(UserStore):
 
     def delete_key(self, user):
         n = self._exec("DELETE FROM jarvis_user_keys WHERE user_ns=%s", (user.namespace,))
+        return n > 0
+
+    # Google OAuth tokens
+    def save_google_tokens(self, user, encrypted, account_email, scopes):
+        self._exec(
+            "INSERT INTO jarvis_users (user_ns, email, display_name) VALUES (%s, %s, %s) "
+            "ON CONFLICT (user_ns) DO NOTHING",
+            (user.namespace, user.email, user.name),
+        )
+        self._exec(
+            "INSERT INTO jarvis_google_tokens (user_ns, encrypted_payload, account_email, scopes) "
+            "VALUES (%s, %s, %s, %s) "
+            "ON CONFLICT (user_ns) DO UPDATE SET encrypted_payload=EXCLUDED.encrypted_payload, "
+            "account_email=EXCLUDED.account_email, scopes=EXCLUDED.scopes, connected_at=now()",
+            (user.namespace, encrypted, account_email, " ".join(scopes or [])),
+        )
+
+    def load_google_tokens(self, user):
+        rows = self._fetch("SELECT encrypted_payload FROM jarvis_google_tokens WHERE user_ns=%s",
+                           (user.namespace,))
+        if not rows:
+            return None
+        val = rows[0]["encrypted_payload"]
+        return bytes(val) if val is not None else None
+
+    def google_tokens_meta(self, user):
+        rows = self._fetch(
+            "SELECT account_email, scopes, connected_at FROM jarvis_google_tokens WHERE user_ns=%s",
+            (user.namespace,),
+        )
+        if not rows:
+            return None
+        row = rows[0]
+        scopes = (row.get("scopes") or "").split() if isinstance(row.get("scopes"), str) else []
+        return {"account_email": row.get("account_email"), "scopes": scopes,
+                "connected_at": row["connected_at"].isoformat() if row.get("connected_at") else None}
+
+    def delete_google_tokens(self, user):
+        n = self._exec("DELETE FROM jarvis_google_tokens WHERE user_ns=%s", (user.namespace,))
         return n > 0
 
     # chat history

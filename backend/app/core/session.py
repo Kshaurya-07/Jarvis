@@ -101,18 +101,25 @@ def verify_session_token(token: str) -> Optional[UserIdentity]:
     )
 
 
-def create_oauth_state_token(state: str, code_verifier: str, redirect_uri: str) -> str:
-    """Sign the login-flow PKCE verifier + state into a short-lived cookie value.
+def create_oauth_state_token(
+    state: str, code_verifier: str, redirect_uri: str, flow: str = "login"
+) -> str:
+    """Sign an OAuth-flow PKCE verifier + state into a short-lived cookie value.
 
     Stateless by design: Vercel serverless may cold-start between the
-    login redirect and the callback, so the verifier must not live only in
+    redirect and the callback, so the verifier must not live only in
     server memory.
+
+    ``flow`` binds the token to one flow ("login" or "gmail") so a state
+    minted for sign-in cannot be replayed at the Gmail/Calendar connect
+    callback (or vice versa).
     """
     now = int(time.time())
     payload: Dict[str, Any] = {
         "state": state,
         "code_verifier": code_verifier,
         "redirect_uri": redirect_uri,
+        "flow": flow,
         "iat": now,
         "exp": now + 600,  # 10 minutes, same as the old in-memory STATE_TTL
         "purpose": "oauth-state",
@@ -120,8 +127,13 @@ def create_oauth_state_token(state: str, code_verifier: str, redirect_uri: str) 
     return _sign(payload, _get_secret())
 
 
-def verify_oauth_state_token(token: str) -> Optional[Dict[str, Any]]:
-    """Verify a signed OAuth-state cookie; returns its payload or None."""
+def verify_oauth_state_token(token: str, flow: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Verify a signed OAuth-state cookie; returns its payload or None.
+
+    When ``flow`` is given, the token must have been minted for that flow.
+    Callers that pass no flow keep the old behaviour (any oauth-state
+    token verifies) — new flows should always pass their flow.
+    """
     try:
         secret = _get_secret()
     except ValueError:
@@ -130,5 +142,7 @@ def verify_oauth_state_token(token: str) -> Optional[Dict[str, Any]]:
     if not payload or payload.get("purpose") != "oauth-state":
         return None
     if not payload.get("state") or not payload.get("code_verifier"):
+        return None
+    if flow is not None and payload.get("flow") != flow:
         return None
     return payload

@@ -406,6 +406,116 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // --- Connectors: Gmail + Google Calendar (Settings) ---
+  // One Google connection serves both connectors (same read-only scopes).
+  // GET /api/auth/google/url -> Google's own sign-in page; Google redirects
+  // back to /api/auth/google/callback, which sends the browser to
+  // /mobile/?google=connected (or ?google=error). Status + disconnect go
+  // through /api/auth/google/status and /api/auth/google/disconnect.
+  const connectorsStatusEl = document.getElementById("connectors-status");
+  const connectorGmailStateEl = document.getElementById("connector-gmail-state");
+  const connectorCalendarStateEl = document.getElementById("connector-calendar-state");
+  const connectorGmailConnectBtn = document.getElementById("connector-gmail-connect-btn");
+  const connectorGmailDisconnectBtn = document.getElementById("connector-gmail-disconnect-btn");
+  const connectorCalendarConnectBtn = document.getElementById("connector-calendar-connect-btn");
+  const connectorCalendarDisconnectBtn = document.getElementById("connector-calendar-disconnect-btn");
+
+  function setConnectorsStatus(msg) {
+    if (connectorsStatusEl) connectorsStatusEl.textContent = msg || "";
+  }
+
+  function setConnectorState(connected, accountEmail) {
+    const label = connected
+      ? "Connected as " + (accountEmail || "your Google account") + "."
+      : "Not connected";
+    if (connectorGmailStateEl) connectorGmailStateEl.textContent = label;
+    if (connectorCalendarStateEl) connectorCalendarStateEl.textContent = label;
+    const showConnect = !connected;
+    [connectorGmailConnectBtn, connectorCalendarConnectBtn].forEach((b) => {
+      if (b) b.style.display = showConnect ? "block" : "none";
+    });
+    [connectorGmailDisconnectBtn, connectorCalendarDisconnectBtn].forEach((b) => {
+      if (b) b.style.display = showConnect ? "none" : "block";
+    });
+  }
+
+  async function loadConnectorsStatus() {
+    if (!connectorsStatusEl) return;
+    try {
+      const resp = await apiFetch("/api/auth/google/status", { cache: "no-store" });
+      if (resp.status === 401) {
+        setConnectorsStatus("Sign in with Google above to connect apps.");
+        setConnectorState(false);
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const data = await resp.json();
+      if (data.connected) {
+        setConnectorsStatus("Connected — Jarvis can read Gmail and Calendar when you ask it to.");
+        setConnectorState(true, data.account_email);
+      } else {
+        setConnectorsStatus("No apps connected yet.");
+        setConnectorState(false);
+      }
+    } catch (e) {
+      setConnectorsStatus("Couldn't check your connections — please try again.");
+    }
+  }
+
+  async function connectGoogle() {
+    setConnectorsStatus("Opening Google…");
+    try {
+      const resp = await apiFetch("/api/auth/google/url", { cache: "no-store" });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(friendlyDetail(data.detail, "Couldn't start the Google connection — please try again."));
+      if (!data.auth_url) throw new Error("Couldn't start the Google connection — please try again.");
+      window.location.href = data.auth_url;
+    } catch (e) {
+      setConnectorsStatus(e.message || "Couldn't start the Google connection — please try again.");
+    }
+  }
+
+  async function disconnectGoogle() {
+    if (!window.confirm("Disconnect Google? Jarvis will no longer be able to read your Gmail or Calendar. You can reconnect any time.")) return;
+    setConnectorsStatus("Disconnecting…");
+    try {
+      const resp = await apiFetch("/api/auth/google/disconnect", { method: "POST" });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(friendlyDetail(data.detail, "Couldn't disconnect — please try again."));
+      setConnectorsStatus("Disconnected — Gmail and Calendar are no longer connected.");
+      setConnectorState(false);
+    } catch (e) {
+      setConnectorsStatus(e.message || "Couldn't disconnect — please try again.");
+    }
+  }
+
+  [connectorGmailConnectBtn, connectorCalendarConnectBtn].forEach((b) => {
+    if (b) b.addEventListener("click", connectGoogle);
+  });
+  [connectorGmailDisconnectBtn, connectorCalendarDisconnectBtn].forEach((b) => {
+    if (b) b.addEventListener("click", disconnectGoogle);
+  });
+
+  // After Google redirects back, the callback lands here with
+  // ?google=connected or ?google=error — show it once, then clean the URL.
+  (function handleGoogleConnectResult() {
+    let result = null;
+    try { result = new URLSearchParams(window.location.search).get("google"); } catch (_) {}
+    if (result === "connected") {
+      setConnectorsStatus("Google connected — Gmail and Calendar are ready.");
+      loadConnectorsStatus();
+    } else if (result === "error") {
+      setConnectorsStatus("Couldn't connect Google — please try again.");
+    }
+    if (result) {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete("google");
+        window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+      } catch (_) {}
+    }
+  })();
+
   // --- Your data: export, backup, restore & delete (Settings) ---
   // Wired to the existing backend endpoints in backend/app/api/routes.py:
   // GET /api/data/export, POST /api/data/backup, GET /api/data/backups,
@@ -648,6 +758,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Initial health check and periodic ping
   checkHealth();
   refreshMe();
+  loadConnectorsStatus();
   setInterval(checkHealth, 15000);
 
   // Load saved gateway URL on initialization (non-sensitive host config)
@@ -1245,6 +1356,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   navSettingsBtn.addEventListener("click", () => {
     openDrawer(settingsDrawer);
+    loadConnectorsStatus();
   });
   closeSettingsBtn.addEventListener("click", closeAllDrawers);
   drawerBackdrop.addEventListener("click", closeAllDrawers);

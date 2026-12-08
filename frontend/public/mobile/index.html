@@ -210,6 +210,26 @@
       </section>
 
       <section class="settings-section">
+        <h3>Connectors</h3>
+        <p class="settings-subtext">Connect the apps Jarvis may read — one permission per connection. Jarvis only reads what you connect, and only when you ask it to. Nothing is read in the background, and disconnecting revokes access and deletes the stored tokens.</p>
+        <p id="connectors-status" class="key-status">Checking…</p>
+
+        <h4 style="font-size:0.85rem; margin:0 0 6px;">Gmail</h4>
+        <p class="settings-subtext">Read your Gmail messages — senders, subjects and message text — only when you ask Jarvis to check or summarize mail. Jarvis never sends, deletes or archives mail.</p>
+        <p id="connector-gmail-state" class="key-status">Not connected</p>
+        <button id="connector-gmail-connect-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; border-radius:999px; cursor:pointer;">Connect Gmail</button>
+        <button id="connector-gmail-disconnect-btn" class="btn-secondary" style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer; display:none;">Disconnect Gmail</button>
+
+        <h4 style="font-size:0.85rem; margin:14px 0 6px;">Google Calendar</h4>
+        <p class="settings-subtext">Read your Google Calendar events — titles, times and locations — only when you ask Jarvis about your schedule. Jarvis never creates, edits or deletes events.</p>
+        <p id="connector-calendar-state" class="key-status">Not connected</p>
+        <button id="connector-calendar-connect-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; border-radius:999px; cursor:pointer;">Connect Calendar</button>
+        <button id="connector-calendar-disconnect-btn" class="btn-secondary" style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer; display:none;">Disconnect Calendar</button>
+
+        <p class="settings-subtext" style="margin-top:0.75rem;">Gmail and Calendar share one Google connection — connecting one connects both, and disconnecting one disconnects both. Connecting opens Google's own sign-in page; Jarvis stores the access encrypted on the server, under your account only. More connectors are coming.</p>
+      </section>
+
+      <section class="settings-section">
         <h3>Cloud backend address</h3>
         <p class="settings-subtext">Usually leave this blank — the app talks to the backend on the same address it was opened from. Only set it if your backend lives somewhere else.</p>
         <div class="form-group" style="margin-top: 0.5rem;">
@@ -296,7 +316,7 @@
         <p id="data-restore-status" class="key-status"></p>
 
         <h4 style="font-size:0.85rem; margin:14px 0 6px;">Delete all my data</h4>
-        <p class="settings-subtext">Permanently deletes your notes, reminders, memories and screenshots. Your Gemini key and Google sign-in are kept. This cannot be undone.</p>
+        <p class="settings-subtext">Permanently deletes your notes, reminders, memories and screenshots. Your Gemini key, Google sign-in and connected apps are kept. This cannot be undone.</p>
         <div class="form-group">
           <label for="data-clear-confirm-input" style="display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;">Type DELETE ALL DATA to confirm</label>
           <input type="text" id="data-clear-confirm-input" class="settings-input" placeholder="DELETE ALL DATA" autocomplete="off" spellcheck="false" style="width:100%; padding:0.5rem; background:#121215; border:1px solid var(--line); border-radius:6px; color:#f5f1e8; font-size:0.85rem;">

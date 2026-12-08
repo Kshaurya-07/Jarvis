@@ -4,6 +4,7 @@ import re
 from typing import Any, Dict, List, Optional
 from googleapiclient.discovery import build
 
+from app.core.byok import load_user_key
 from app.core.config import settings
 from app.core.google_auth import (
     google_auth_manager,
@@ -11,6 +12,7 @@ from app.core.google_auth import (
     GoogleTokenRevokedError,
 )
 from app.core.logger import app_logger
+from app.core.user_context import UserIdentity, resolve_user
 from app.tools.base import ToolResult
 
 
@@ -56,12 +58,15 @@ def list_gmail_messages(
     max_results: int = 5,
     query: Optional[str] = None,
     label_ids: Optional[List[str]] = None,
+    user: Optional[UserIdentity] = None,
 ) -> ToolResult:
     """
     Read-only tool to list recent Gmail messages with metadata (Sender, Subject, Date, Snippet).
     Strictly read-only: does not send, delete, archive, label, or mark messages as read.
+    Reads the *caller's own* connected Gmail account (per-user tokens).
     """
-    if not google_auth_manager.is_connected():
+    u = resolve_user(user)
+    if not google_auth_manager.is_connected(user=u):
         return ToolResult(
             success=False,
             error=(
@@ -79,7 +84,7 @@ def list_gmail_messages(
     effective_labels = label_ids or ["INBOX"]
 
     try:
-        creds = google_auth_manager.get_credentials()
+        creds = google_auth_manager.get_credentials(user=u)
         service = build("gmail", "v1", credentials=creds, cache_discovery=False)
 
         list_call = service.users().messages().list(
@@ -143,13 +148,18 @@ def summarize_gmail_messages(
     max_results: int = 3,
     query: Optional[str] = None,
     custom_instructions: Optional[str] = None,
+    user: Optional[UserIdentity] = None,
 ) -> ToolResult:
     """
     Read-only tool to summarize a selected message or small recent-message set using Gemini.
     Explicitly discloses that email content is sent to Gemini for summarization.
     Does NOT store email body text in persistent memory or audit logs.
+    Reads the *caller's own* connected Gmail account and summarizes with
+    the caller's own Gemini key (BYOK); without a key the deterministic
+    fallback summary is used.
     """
-    if not google_auth_manager.is_connected():
+    u = resolve_user(user)
+    if not google_auth_manager.is_connected(user=u):
         return ToolResult(
             success=False,
             error="Google account is not connected. Please connect via /api/auth/google/url.",
@@ -159,7 +169,7 @@ def summarize_gmail_messages(
     target_ids = message_ids[:5] if message_ids else []
 
     try:
-        creds = google_auth_manager.get_credentials()
+        creds = google_auth_manager.get_credentials(user=u)
         service = build("gmail", "v1", credentials=creds, cache_discovery=False)
 
         # If message_ids not explicitly supplied, list top messages
@@ -200,8 +210,8 @@ def summarize_gmail_messages(
 
         disclosure = "Notice: Email text from these messages is being transmitted to Google Gemini for summarization."
 
-        # Summarize via Gemini
-        summary_text = _generate_gemini_summary(collected, custom_instructions)
+        # Summarize via Gemini (caller's own key; deterministic fallback without one)
+        summary_text = _generate_gemini_summary(collected, custom_instructions, user=u)
 
         # Format clean metadata without the full body text in the output
         metadata_list = [
@@ -227,9 +237,19 @@ def summarize_gmail_messages(
         return ToolResult(success=False, error=f"Gmail summarization error: {str(e)}")
 
 
-def _generate_gemini_summary(messages: List[Dict[str, Any]], custom_instructions: Optional[str]) -> str:
-    """Generate a structured summary using Gemini, with a deterministic fallback for test environments."""
-    if not settings.GEMINI_API_KEY:
+def _generate_gemini_summary(
+    messages: List[Dict[str, Any]],
+    custom_instructions: Optional[str],
+    user: Optional[UserIdentity] = None,
+) -> str:
+    """Generate a structured summary using Gemini, with a deterministic fallback for test environments.
+
+    Uses the *caller's own* BYOK Gemini key (``settings.GEMINI_API_KEY``
+    is a legacy server key, ignored since Phase 12 BYOK — in cloud mode
+    it is unset, so summarize previously always fell back).
+    """
+    api_key = load_user_key(user)
+    if not api_key:
         # Fallback summary when running offline or in unit tests without API key
         lines = ["Summary of Recent Emails:"]
         for m in messages:
@@ -238,7 +258,7 @@ def _generate_gemini_summary(messages: List[Dict[str, Any]], custom_instructions
 
     try:
         from google import genai
-        client = genai.Client(api_key=settings.GEMINI_API_KEY)
+        client = genai.Client(api_key=api_key)
 
         formatted_emails = []
         for idx, m in enumerate(messages, 1):

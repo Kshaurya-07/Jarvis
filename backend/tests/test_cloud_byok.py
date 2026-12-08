@@ -445,10 +445,23 @@ def test_key_validate_endpoint_reports_no_key(monkeypatch):
         assert resp.json()["valid"] is False
 
 
-def test_gmail_unavailable_in_cloud_mode(monkeypatch):
+def test_gmail_available_in_cloud_mode_requires_connection(monkeypatch):
+    """Connectors round: Gmail/Calendar no longer 503 in cloud mode.
+
+    With no Google connection they return 400 "not connected" (connect via
+    /api/auth/google/url); with a connection they read the user's own
+    Gmail/Calendar — see tests/test_connectors_cloud.py for the full flow.
+    """
     with cloud_client(monkeypatch) as client:
-        assert client.get("/api/gmail/messages", headers=auth_headers(USER_A)).status_code == 503
-        assert client.get("/api/calendar/events", headers=auth_headers(USER_A)).status_code == 503
+        res_gmail = client.get("/api/gmail/messages", headers=auth_headers(USER_A))
+        assert res_gmail.status_code == 400
+        assert "not connected" in res_gmail.json()["detail"].lower()
+        res_cal = client.get("/api/calendar/events", headers=auth_headers(USER_A))
+        assert res_cal.status_code == 400
+        assert "not connected" in res_cal.json()["detail"].lower()
+        res_status = client.get("/api/auth/google/status", headers=auth_headers(USER_A))
+        assert res_status.status_code == 200
+        assert res_status.json()["connected"] is False
 
 
 def test_local_only_tools_refuse_in_cloud_mode(monkeypatch):

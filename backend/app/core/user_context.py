@@ -86,6 +86,8 @@ class UserPaths:
     chat_history_file: Path
     gemini_key_file: Path
     gemini_key_meta_file: Path
+    google_tokens_file: Path
+    google_tokens_meta_file: Path
 
 
 def user_paths(user: Optional[UserIdentity] = None) -> UserPaths:
@@ -109,6 +111,8 @@ def user_paths(user: Optional[UserIdentity] = None) -> UserPaths:
             chat_history_file=settings.DATA_DIR / "chat_history.jsonl",
             gemini_key_file=settings.DATA_DIR / "gemini_key.enc",
             gemini_key_meta_file=settings.DATA_DIR / "gemini_key_meta.json",
+            google_tokens_file=settings.DATA_DIR / "google_tokens.enc",
+            google_tokens_meta_file=settings.DATA_DIR / "google_tokens_meta.json",
         )
     ns = u.namespace
     data_dir = settings.DATA_DIR / "users" / ns
@@ -124,4 +128,6 @@ def user_paths(user: Optional[UserIdentity] = None) -> UserPaths:
         chat_history_file=data_dir / "chat_history.jsonl",
         gemini_key_file=data_dir / "gemini_key.enc",
         gemini_key_meta_file=data_dir / "gemini_key_meta.json",
+        google_tokens_file=data_dir / "google_tokens.enc",
+        google_tokens_meta_file=data_dir / "google_tokens_meta.json",
     )

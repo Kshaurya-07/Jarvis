@@ -43,6 +43,8 @@ class UserDataManager:
         reminders = store.list_reminders(u, include_completed=True)
         memories = store.list_memories(u)
         if uses_postgres():
+            from app.core.google_auth import google_auth_manager
+
             label = lambda name: f"Postgres (Neon) — your account's {name}"
             locs = {
                 "notes": {"path": label("notes"), "description": "Your notes, stored in Postgres.", "items_count": len(notes)},
@@ -50,9 +52,20 @@ class UserDataManager:
                 "memories": {"path": label("memories"), "description": "Your memories, stored in Postgres.", "items_count": len(memories)},
                 "chat_history": {"path": label("chat history"), "description": "Your chat history, stored in Postgres.", "items_count": len(store.list_chat(u, limit=1000))},
             }
+            google_status = google_auth_manager.get_status(user=u)
             return {
                 "locations": locs,
-                "oauth_storage": {"google": {"connected": False, "note": "Sign-in is per Google account; Gmail/Calendar read-only access is not available in cloud mode yet."}},
+                "oauth_storage": {
+                    "google": {
+                        "connected": google_status.get("connected", False),
+                        "account_email": google_status.get("account_email"),
+                        "storage_backend": google_status.get("storage_backend"),
+                        "note": (
+                            "Your Gmail/Calendar connection is stored encrypted in Postgres, "
+                            "under your account only. Disconnecting revokes and deletes it."
+                        ),
+                    }
+                },
                 "disclosure": (
                     "Your data lives in your own rows in Postgres (Neon), namespaced by your "
                     "Google account. Nothing is shared with other users. Jarvis includes zero "
