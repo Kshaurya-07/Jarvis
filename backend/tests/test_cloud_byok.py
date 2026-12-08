@@ -717,6 +717,34 @@ def test_classify_gemini_errors():
     assert "{'error'" not in message and "UNAVAILABLE" not in message
 
 
+def test_gemini_client_declares_at_least_10s_deadline():
+    """Regression (live 2026-12-09): Google's generateContent rejects a
+    declared deadline under 10s — 400 INVALID_ARGUMENT, "Manually set
+    deadline 7s is too short. Minimum allowed deadline is 10s." The SDK
+    HttpOptions.timeout is the deadline Google sees, so it must stay
+    >= 10s. The real per-call cap is the client-side wait_for
+    (GEMINI_CALL_TIMEOUT_SECONDS, 7s)."""
+    from unittest.mock import MagicMock
+
+    from app.core.gemini_errors import GEMINI_CALL_TIMEOUT_SECONDS, GEMINI_HTTP_TIMEOUT_SECONDS
+    from app.services.agent_service import AgentService
+
+    assert GEMINI_HTTP_TIMEOUT_SECONDS >= 10.0
+    assert GEMINI_CALL_TIMEOUT_SECONDS < GEMINI_HTTP_TIMEOUT_SECONDS
+
+    captured = {}
+
+    def _fake_client(*args, **kwargs):
+        captured.update(kwargs)
+        return MagicMock()
+
+    with patch("app.services.agent_service.genai.Client", side_effect=_fake_client):
+        AgentService()._get_client(api_key="test-key")
+    http_options = captured.get("http_options")
+    assert http_options is not None
+    assert http_options.timeout >= 10000  # milliseconds
+
+
 def test_chat_gemini_503_retries_once_and_shows_friendly_message(monkeypatch):
     """A 503 is retried exactly once, then the user sees the friendly busy
     message — never the raw API error JSON (the live 2026-11-11 bug)."""

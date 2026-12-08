@@ -11,6 +11,7 @@ from app.core.config import settings
 from app.core.gemini_errors import (
     CHAT_TIME_BUDGET_SECONDS,
     GEMINI_CALL_TIMEOUT_SECONDS,
+    GEMINI_HTTP_TIMEOUT_SECONDS,
     classify_gemini_error,
     generate_content_with_retry,
 )
@@ -208,14 +209,18 @@ class AgentService:
                 "No Gemini API key for this user. The user needs to add their own "
                 "free Gemini key in Settings (Google AI Studio) before chatting."
             )
-        # Fail fast instead of hanging: one call may take at most
-        # GEMINI_CALL_TIMEOUT_SECONDS, so a slow/overloaded Gemini cannot
-        # push the request past Vercel's 10s function timeout (raw HTTP 504).
+        # Fail fast instead of hanging: the client-side wait_for in
+        # _call_generate caps one call at GEMINI_CALL_TIMEOUT_SECONDS,
+        # so a slow/overloaded Gemini cannot push the request past
+        # Vercel's 10s function timeout (raw HTTP 504). The SDK's own
+        # HttpOptions.timeout is the deadline Google sees, and Google
+        # rejects anything under 10s — so it uses the separate
+        # GEMINI_HTTP_TIMEOUT_SECONDS (30s) as a safety net only.
         # HttpOptions.timeout is in milliseconds.
         return genai.Client(
             api_key=key,
             http_options=types.HttpOptions(
-                timeout=int(GEMINI_CALL_TIMEOUT_SECONDS * 1000)
+                timeout=int(GEMINI_HTTP_TIMEOUT_SECONDS * 1000)
             ),
         )
 

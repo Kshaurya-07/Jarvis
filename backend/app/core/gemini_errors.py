@@ -34,11 +34,21 @@ from app.core.logger import app_logger
 # comfortably inside that: at most ~8s of Gemini work, so the response,
 # history save, and serialization still fit before the gateway times out.
 CHAT_TIME_BUDGET_SECONDS = 8.0
-# One Gemini call may take at most this long before the SDK aborts it
-# (google-genai HttpOptions.timeout is in milliseconds). A slow call fails
+# One Gemini call may take at most this long before the client-side
+# ``asyncio.wait_for`` in ``_call_generate`` aborts it. A slow call fails
 # fast with the friendly timeout message instead of hanging until Vercel
-# kills the function and the user sees a raw HTTP 504.
+# kills the function and the user sees a raw HTTP 504. This is a
+# client-side cap only — it is never sent to Google.
 GEMINI_CALL_TIMEOUT_SECONDS = 7.0
+# Deadline the Google GenAI SDK declares to the API
+# (google-genai HttpOptions.timeout, in milliseconds). Google's
+# generateContent endpoint rejects a declared deadline under 10s
+# (400 INVALID_ARGUMENT: "Manually set deadline 7s is too short.
+# Minimum allowed deadline is 10s."), so this must stay >= 10s. It is
+# only a safety net: the real per-call cap is GEMINI_CALL_TIMEOUT_SECONDS
+# above, enforced client-side by wait_for, so a slow call still fails
+# fast at ~7s and the request stays inside Vercel's 10s function limit.
+GEMINI_HTTP_TIMEOUT_SECONDS = 30.0
 # One retry on 503, after this delay — only when the budget allows.
 GEMINI_RETRY_DELAY_SECONDS = 2.0
 # A retry only starts when at least this much of the budget remains;
