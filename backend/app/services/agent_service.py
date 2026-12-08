@@ -240,6 +240,21 @@ class AgentService:
         except Exception as exc:
             app_logger.warning("Could not save chat history: %s", exc)
 
+    @staticmethod
+    def _record_turn_and_usage(user: UserIdentity, user_message: str, reply: str) -> None:
+        """Save one successful chat turn and record one usage call.
+
+        One store call (one Neon connection on Postgres) instead of three
+        (two history appends + one usage record) — the reply must not wait
+        for three connection setups after the model has already answered.
+        Best-effort; never breaks chat.
+        """
+        try:
+            store = get_user_store()
+            store.record_chat_turn_and_usage(user, user_message, reply, kind="gemini")
+        except Exception as exc:
+            app_logger.warning("Could not save chat history: %s", exc)
+
     async def chat(
         self,
         user_message: str,
@@ -254,8 +269,9 @@ class AgentService:
         it syncs across their devices.
 
         Simple messages (greetings, small talk, plain Q&A) take a fast path:
-        one direct Gemini call with no tools and no multi-round loop, so a
-        "hello" completes in a few seconds even when the model is slow-ish.
+        one direct Gemini call with no tools, no history load, and no
+        multi-round loop, so a "hello" completes in a few seconds even when
+        the model is slow-ish.
         Messages that show tool intent use the full tool-calling loop.
         """
         _u = resolve_user(user or get_current_user())
@@ -272,6 +288,15 @@ class AgentService:
                 success=False,
                 error="Message length limit exceeded.",
             )
+
+        # The chat time budget starts at request entry, not after DB work:
+        # Vercel kills the function at 10s, so the 8s budget must cover the
+        # whole request (key lookup, usage check, model call, history
+        # save). Starting it after history load — as before — silently gave
+        # the model up to 8s AFTER slow pre-call work, which is what pushed
+        # cold "hello" calls past Vercel's 10s limit.
+        t0 = time.monotonic()
+        deadline = t0 + CHAT_TIME_BUDGET_SECONDS
 
         from app.core.byok import load_user_key
 
@@ -313,87 +338,107 @@ class AgentService:
                 error=str(e),
             )
 
-        # Prepare Gemini tool configuration
-        gemini_tools = [
-            types.Tool(function_declarations=tool_registry.get_gemini_tool_declarations())
-        ]
-
         system_instruction = get_system_instruction()
-        config = types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            tools=gemini_tools,
-            temperature=0.2,  # Low temperature for tool reliability
-        )
 
-        contents: List[types.Content] = []
-        # Conversation history: the last few turns give Gemini context for
-        # follow-ups ("and what about tomorrow?"). Capped and truncated so
-        # the prompt stays small inside the 8s budget; best-effort — a
-        # store failure must never break chat.
-        try:
-            store = get_user_store()
-            for turn in store.list_chat(_u, limit=10):
-                role = turn.get("role")
-                text = (turn.get("content") or "").strip()
-                if role in ("user", "assistant") and text:
-                    contents.append(
-                        types.Content(
-                            role="user" if role == "user" else "model",
-                            parts=[types.Part.from_text(text=text[:500])],
-                        )
-                    )
-        except Exception as exc:
-            app_logger.warning("Could not load chat history: %s", exc)
-        contents.append(
-            types.Content(
-                role="user",
-                parts=[types.Part.from_text(text=user_message.strip())],
-            )
-        )
+        # FAST-PATH DECISION FIRST: greetings, small talk, and plain Q&A
+        # need no tools and no history. Deciding here — before building
+        # all tool declarations and before loading chat history — keeps the
+        # most common messages ("hello") to the minimum pre-call work: key
+        # lookup, usage check, client creation, one model call. The tool
+        # path below builds declarations and history only when a message
+        # actually needs tools.
+        needs_tools = _message_needs_tools(user_message)
 
         executed_tools: List[ToolExecutionRecord] = []
         # Latency guard: a chat request must fit inside Vercel Hobby's 10s
         # function timeout. The whole request (all tool-call turns, plus one
         # 503 retry) shares one deadline — when it passes, the next model
         # call is not started and the user gets the friendly timeout message
-        # instead of a raw HTTP 504.
-        deadline = time.monotonic() + CHAT_TIME_BUDGET_SECONDS
+        # instead of a raw HTTP 504. The deadline was set at request entry
+        # (above), so slow pre-call work eats into it instead of hiding.
         max_turns = 3  # Prevent runaway tool call loops; also bounds latency
         turn = 0
 
         try:
             # FAST PATH: greetings, small talk, and plain Q&A need no tools.
-            # One direct Gemini call, no tool declarations, no multi-round
-            # loop — a "hello" completes in 2-4s even when the model is
-            # slow-ish, well inside Vercel's 10s function timeout. Only
-            # messages that show tool intent take the full agent loop below.
-            if not _message_needs_tools(user_message):
+            # One direct Gemini call, no tool declarations, no history, no
+            # multi-round loop — a "hello" completes in 2-4s even when the
+            # model is slow-ish, well inside Vercel's 10s function timeout.
+            # Only messages that show tool intent take the full agent loop.
+            if not needs_tools:
                 fast_config = types.GenerateContentConfig(
                     system_instruction=system_instruction,
                     temperature=0.2,
                 )
+                fast_contents = [
+                    types.Content(
+                        role="user",
+                        parts=[types.Part.from_text(text=user_message.strip())],
+                    )
+                ]
+                t_call = time.monotonic()
                 fast_response = await generate_content_with_retry(
                     client,
                     model=settings.GEMINI_MODEL,
-                    contents=contents,
+                    contents=fast_contents,
                     config=fast_config,
                     fallback_model=settings.GEMINI_FALLBACK_MODEL,
                     deadline=deadline,
                 )
                 fast_text = fast_response.text or ""
-                self._record_turn(_u, user_message, fast_text)
-                try:
-                    from app.core.usage_limiter import usage_limiter
-
-                    usage_limiter.record(_u, kind="gemini")
-                except Exception:
-                    pass
+                self._record_turn_and_usage(_u, user_message, fast_text)
+                # One timing line per chat (no message content, no user
+                # data): pre_call_ms is request-start -> first model call,
+                # the number that decides whether a cold "hello" fits in
+                # Vercel's 10s. Watch it in the Vercel runtime logs.
+                app_logger.info(
+                    "chat ok fast_path=true pre_call_ms=%.0f total_ms=%.0f",
+                    (t_call - t0) * 1000, (time.monotonic() - t0) * 1000,
+                )
                 return AgentResponse(
                     message=fast_text,
                     tools_executed=[],
                     success=True,
                 )
 
+            # TOOL PATH: build tool declarations and load history now —
+            # only messages that need tools pay for them.
+            gemini_tools = [
+                types.Tool(function_declarations=tool_registry.get_gemini_tool_declarations())
+            ]
+            config = types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                tools=gemini_tools,
+                temperature=0.2,  # Low temperature for tool reliability
+            )
+
+            contents: List[types.Content] = []
+            # Conversation history: the last few turns give Gemini context for
+            # follow-ups ("and what about tomorrow?"). Capped and truncated so
+            # the prompt stays small inside the 8s budget; best-effort — a
+            # store failure must never break chat.
+            try:
+                store = get_user_store()
+                for entry in store.list_chat(_u, limit=10):
+                    role = entry.get("role")
+                    text = (entry.get("content") or "").strip()
+                    if role in ("user", "assistant") and text:
+                        contents.append(
+                            types.Content(
+                                role="user" if role == "user" else "model",
+                                parts=[types.Part.from_text(text=text[:500])],
+                            )
+                        )
+            except Exception as exc:
+                app_logger.warning("Could not load chat history: %s", exc)
+            contents.append(
+                types.Content(
+                    role="user",
+                    parts=[types.Part.from_text(text=user_message.strip())],
+                )
+            )
+
+            t_call = time.monotonic()
             while turn < max_turns:
                 turn += 1
 
@@ -412,13 +457,11 @@ class AgentService:
                 if not function_calls:
                     # Model provided final text response
                     final_text = response.text or ""
-                    self._record_turn(_u, user_message, final_text)
-                    try:
-                        from app.core.usage_limiter import usage_limiter
-
-                        usage_limiter.record(_u, kind="gemini")
-                    except Exception:
-                        pass
+                    self._record_turn_and_usage(_u, user_message, final_text)
+                    app_logger.info(
+                        "chat ok fast_path=false pre_call_ms=%.0f total_ms=%.0f",
+                        (t_call - t0) * 1000, (time.monotonic() - t0) * 1000,
+                    )
                     return AgentResponse(
                         message=final_text,
                         tools_executed=executed_tools,
@@ -466,6 +509,10 @@ class AgentService:
             # If loop limit reached: the request did NOT complete, so this
             # is a failure, not a success.
             self._record_turn(_u, user_message, "Completed maximum tool execution turns.")
+            app_logger.info(
+                "chat max_turns fast_path=false pre_call_ms=%.0f total_ms=%.0f",
+                (t_call - t0) * 1000, (time.monotonic() - t0) * 1000,
+            )
             return AgentResponse(
                 message="I hit the maximum number of tool turns before finishing — please try again with a simpler request.",
                 tools_executed=executed_tools,

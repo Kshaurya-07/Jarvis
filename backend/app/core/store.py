@@ -29,7 +29,7 @@ import secrets
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.config import settings
 from app.core.user_context import UserIdentity, resolve_user, user_paths
@@ -133,6 +133,9 @@ CREATE TABLE IF NOT EXISTS jarvis_devices (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (user_ns, name)
 );
+-- Piece 4: live status reported by the bridge (JSONB blob + timestamp).
+ALTER TABLE jarvis_devices ADD COLUMN IF NOT EXISTS last_status JSONB;
+ALTER TABLE jarvis_devices ADD COLUMN IF NOT EXISTS last_status_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_devices_user_status ON jarvis_devices (user_ns, status);
 CREATE TABLE IF NOT EXISTS jarvis_device_pairing_codes (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -237,6 +240,8 @@ def _device_row(row: Dict[str, Any]) -> Dict[str, Any]:
         "token_hash": row.get("token_hash"),
         "token_hint": row.get("token_hint"),
         "last_seen_at": _iso(row.get("last_seen_at")),
+        "last_status": row.get("last_status"),
+        "last_updated_at": _iso(row.get("last_status_at")),
         "created_at": _iso(row.get("created_at")),
         "updated_at": _iso(row.get("updated_at")),
     }
@@ -398,6 +403,31 @@ class UserStore:
     def count_usage_since(self, user: UserIdentity, kind: str, since_ts: float) -> int:
         raise NotImplementedError
 
+    def count_usage_both(self, user: UserIdentity, kind: str, hour_since_ts: float, day_since_ts: float) -> Tuple[int, int]:
+        """(calls in the last hour, calls in the last day) in ONE query.
+
+        The usage check used to run two separate COUNT queries — two Neon
+        connections on a cold instance, before the model was even called.
+        Default: the two counts (same result); Postgres overrides it with
+        a single conditional-aggregation query on one connection.
+        """
+        return (
+            self.count_usage_since(user, kind, hour_since_ts),
+            self.count_usage_since(user, kind, day_since_ts),
+        )
+
+    def record_chat_turn_and_usage(self, user: UserIdentity, user_message: str, reply: str, kind: str = "gemini") -> None:
+        """Save one chat turn (user + assistant) and record one usage call.
+
+        Default: the separate calls (same behaviour). Postgres overrides
+        it to do all three INSERTs on ONE connection, so a chat reply is
+        not delayed by three separate connection setups after the model
+        has already answered.
+        """
+        self.append_chat(user, "user", user_message.strip())
+        self.append_chat(user, "assistant", reply or "")
+        self.record_usage(user, kind)
+
     # -- per-user settings (memory toggle, approved domains, ...) --
     # Small key/value store so per-user preferences survive restarts and
     # are never shared between users. Values must be JSON-serializable.
@@ -446,6 +476,14 @@ class UserStore:
         raise NotImplementedError
 
     def touch_device_last_seen(self, user, device_id: str) -> Optional[Dict[str, Any]]:
+        raise NotImplementedError
+
+    def update_device_status(self, user, device_id: str,
+                             status_dict: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Store a bridge-reported live status for one of the user's
+        devices (the caller sanitizes ``status_dict`` first); stamps
+        last_status_at server-side. Returns the updated device row, or
+        None when the device is not this user's."""
         raise NotImplementedError
 
     def enqueue_command(self, user, device_id: str, command_type: str,
@@ -740,7 +778,8 @@ class FileUserStore(UserStore):
             "device_type": device_type, "platform": platform,
             "app_version": app_version, "status": "pending",
             "token_hash": token_hash, "token_hint": token_hint,
-            "last_seen_at": None, "created_at": now, "updated_at": now,
+            "last_seen_at": None, "last_status": None, "last_status_at": None,
+            "created_at": now, "updated_at": now,
         }
         devices.append(rec)
         _write_json_file(paths.devices_file, devices, secure=True)
@@ -802,6 +841,18 @@ class FileUserStore(UserStore):
             if str(d.get("id")) == str(device_id):
                 d["last_seen_at"] = _utcnow_iso()
                 d["updated_at"] = d["last_seen_at"]
+                _write_json_file(paths.devices_file, devices, secure=True)
+                return _device_row(d)
+        return None
+
+    def update_device_status(self, user, device_id, status_dict):
+        paths = _paths_for(user)
+        devices = _read_json_list(paths.devices_file)
+        for d in devices:
+            if str(d.get("id")) == str(device_id):
+                d["last_status"] = dict(status_dict or {})
+                d["last_status_at"] = _utcnow_iso()
+                d["updated_at"] = d["last_status_at"]
                 _write_json_file(paths.devices_file, devices, secure=True)
                 return _device_row(d)
         return None
@@ -1007,6 +1058,19 @@ class FileUserStore(UserStore):
         self._usage[key] = stamps
         return len(stamps)
 
+    def count_usage_both(self, user, kind, hour_since_ts, day_since_ts):
+        # ONE pass over the in-memory list: counting the hour window
+        # first would prune the list to the hour (count_usage_since
+        # prunes), and the day count would then only see hour entries.
+        # Prune only to the wider (day) window and count both from it.
+        key = f"{resolve_user(user).namespace}:{kind}"
+        stamps = [t for t in self._usage.get(key, []) if t >= day_since_ts]
+        self._usage[key] = stamps
+        return (
+            sum(1 for t in stamps if t >= hour_since_ts),
+            len(stamps),
+        )
+
     def clear_all_user_data(self, user):
         paths = _paths_for(user)
         counts = {"notes": 0, "reminders": 0, "memories": 0, "screenshots": 0, "chat": 0}
@@ -1106,12 +1170,47 @@ class PostgresUserStore(UserStore):
 
         return psycopg.connect(self.dsn, autocommit=True, connect_timeout=5)
 
-    def ensure_schema(self) -> None:
+    def ensure_schema(self, conn=None) -> None:
+        """Create tables/indexes once per process (no-op after the first call).
+
+        Pass the caller's open connection when one exists (``_fetch`` /
+        ``_exec`` do this) so the first DB access of a cold instance costs
+        ONE connection instead of two (schema connection + query
+        connection). Each saved connection is ~100-500ms against Neon
+        through the pooler — on a cold chat that is the difference between
+        answering "hello" and hitting Vercel's 10s function timeout.
+
+        Race-safe: two concurrent cold starts can both run this DDL.
+        ``CREATE TABLE IF NOT EXISTS`` is NOT atomic against Postgres'
+        ``pg_type`` unique index (every new table also creates a composite
+        type), so the loser raises ``UniqueViolation`` (duplicate key on
+        ``pg_type_typname_nsp_index``) — that error 500'd the Google
+        status endpoint on concurrent cold starts. Retry once: by then the
+        winner's tables exist and every statement is a no-op. A second
+        failure is a real problem and is re-raised.
+        """
         if self._schema_ready:
             return
-        with self._connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute(SCHEMA_SQL)
+        if conn is None:
+            with self._connect() as c:
+                self._ensure_schema_on(c)
+            return
+        self._ensure_schema_on(conn)
+
+    def _ensure_schema_on(self, conn) -> None:
+        import psycopg
+
+        for attempt in (1, 2):
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(SCHEMA_SQL)
+                break
+            except psycopg.errors.UniqueViolation:
+                if attempt == 2:
+                    raise
+                # Another cold start won the race; retry once — every
+                # statement is IF NOT EXISTS, so this is a no-op pass.
+                continue
         self._schema_ready = True
 
     def _ensure_user(self, cur, user: UserIdentity) -> None:
@@ -1140,16 +1239,19 @@ class PostgresUserStore(UserStore):
         }
 
     def _fetch(self, sql: str, params=()):
-        self.ensure_schema()
+        # One connection for schema + query: the first DB access of a cold
+        # instance must not pay for two separate Neon connections.
         with self._connect() as conn:
+            self.ensure_schema(conn)
             with conn.cursor() as cur:
                 cur.execute(sql, params)
                 cols = [d.name for d in cur.description] if cur.description else []
                 return [self._decode_row(dict(zip(cols, row))) for row in cur.fetchall()]
 
     def _exec(self, sql: str, params=(), fetch_one=False):
-        self.ensure_schema()
+        # One connection for schema + statement (see _fetch).
         with self._connect() as conn:
+            self.ensure_schema(conn)
             with conn.cursor() as cur:
                 cur.execute(sql, params)
                 if fetch_one:
@@ -1170,13 +1272,13 @@ class PostgresUserStore(UserStore):
         filename = f"{clean}.md"
         now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         formatted = f"# {title.strip()}\n*Created: {now_iso}*\n\n{content}\n"
-        self.ensure_schema()
         # Plain INSERT (no ON CONFLICT): a duplicate filename raises
         # UniqueViolation, caught below and retried once with a timestamped
         # filename — the same outcome as before, but without the racy
         # SELECT-then-INSERT check (two concurrent creates could both see
         # "free" and one would silently overwrite the other).
         with self._connect() as conn:
+            self.ensure_schema(conn)
             with conn.cursor() as cur:
                 self._ensure_user(cur, user)
                 for attempt in range(2):
@@ -1457,7 +1559,7 @@ class PostgresUserStore(UserStore):
                 "INSERT INTO jarvis_devices (user_ns, name, device_type, platform, "
                 "app_version, token_hash, token_hint) VALUES (%s, %s, %s, %s, %s, %s, %s) "
                 "RETURNING id, user_ns, name, device_type, platform, app_version, "
-                "status, token_hash, token_hint, last_seen_at, created_at, updated_at",
+            "status, token_hash, token_hint, last_seen_at, last_status, last_status_at, created_at, updated_at",
                 (ns, name, device_type, platform, app_version, token_hash, token_hint),
                 fetch_one=True,
             )
@@ -1468,7 +1570,7 @@ class PostgresUserStore(UserStore):
     def list_devices(self, user):
         rows = self._fetch(
             "SELECT id, user_ns, name, device_type, platform, app_version, status, "
-            "token_hash, token_hint, last_seen_at, created_at, updated_at "
+            "token_hash, token_hint, last_seen_at, last_status, last_status_at, created_at, updated_at "
             "FROM jarvis_devices WHERE user_ns=%s ORDER BY created_at",
             (_ns_of(user),),
         )
@@ -1477,7 +1579,7 @@ class PostgresUserStore(UserStore):
     def get_device(self, user, device_id):
         rows = self._fetch(
             "SELECT id, user_ns, name, device_type, platform, app_version, status, "
-            "token_hash, token_hint, last_seen_at, created_at, updated_at "
+            "token_hash, token_hint, last_seen_at, last_status, last_status_at, created_at, updated_at "
             "FROM jarvis_devices WHERE user_ns=%s AND id=%s",
             (_ns_of(user), device_id),
         )
@@ -1498,7 +1600,7 @@ class PostgresUserStore(UserStore):
             "UPDATE jarvis_devices SET status='approved', updated_at=now() "
             "WHERE user_ns=%s AND id=%s AND status='pending' "
             "RETURNING id, user_ns, name, device_type, platform, app_version, "
-            "status, token_hash, token_hint, last_seen_at, created_at, updated_at",
+            "status, token_hash, token_hint, last_seen_at, last_status, last_status_at, created_at, updated_at",
             (_ns_of(user), device_id),
             fetch_one=True,
         )
@@ -1515,8 +1617,19 @@ class PostgresUserStore(UserStore):
             "UPDATE jarvis_devices SET last_seen_at=now(), updated_at=now() "
             "WHERE user_ns=%s AND id=%s "
             "RETURNING id, user_ns, name, device_type, platform, app_version, "
-            "status, token_hash, token_hint, last_seen_at, created_at, updated_at",
+            "status, token_hash, token_hint, last_seen_at, last_status, last_status_at, created_at, updated_at",
             (_ns_of(user), device_id),
+            fetch_one=True,
+        )
+        return _device_row(row) if row else None
+
+    def update_device_status(self, user, device_id, status_dict):
+        row = self._exec(
+            "UPDATE jarvis_devices SET last_status=%s::jsonb, last_status_at=now(), "
+            "updated_at=now() WHERE user_ns=%s AND id=%s "
+            "RETURNING id, user_ns, name, device_type, platform, app_version, "
+            "status, token_hash, token_hint, last_seen_at, last_status, last_status_at, created_at, updated_at",
+            (json.dumps(status_dict or {}), _ns_of(user), device_id),
             fetch_one=True,
         )
         return _device_row(row) if row else None
@@ -1702,6 +1815,47 @@ class PostgresUserStore(UserStore):
             (user.namespace, kind, since),
         )
         return int(rows[0]["n"]) if rows else 0
+
+    def count_usage_both(self, user, kind, hour_since_ts, day_since_ts):
+        # ONE query (and one connection) for both windows — the usage
+        # check runs before the model call, so a second COUNT query is a
+        # second Neon connection setup on a cold chat.
+        hour_since = datetime.datetime.fromtimestamp(hour_since_ts, tz=datetime.timezone.utc)
+        day_since = datetime.datetime.fromtimestamp(day_since_ts, tz=datetime.timezone.utc)
+        rows = self._fetch(
+            "SELECT COUNT(*) FILTER (WHERE created_at >= %s) AS hour_n, "
+            "COUNT(*) FILTER (WHERE created_at >= %s) AS day_n "
+            "FROM jarvis_usage WHERE user_ns=%s AND kind=%s AND created_at >= %s",
+            (hour_since, day_since, user.namespace, kind, day_since),
+        )
+        if not rows:
+            return (0, 0)
+        return (int(rows[0]["hour_n"]), int(rows[0]["day_n"]))
+
+    def record_chat_turn_and_usage(self, user, user_message, reply, kind="gemini"):
+        # All three INSERTs on ONE connection: a chat reply must not wait
+        # for three separate Neon connection setups after the model has
+        # already answered (two append_chat + one record_usage).
+        with self._connect() as conn:
+            self.ensure_schema(conn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO jarvis_users (user_ns, email, display_name) VALUES (%s, %s, %s) "
+                    "ON CONFLICT (user_ns) DO NOTHING",
+                    (user.namespace, user.email, user.name),
+                )
+                cur.execute(
+                    "INSERT INTO jarvis_chat_history (user_ns, role, content) VALUES (%s, %s, %s)",
+                    (user.namespace, "user", user_message.strip()),
+                )
+                cur.execute(
+                    "INSERT INTO jarvis_chat_history (user_ns, role, content) VALUES (%s, %s, %s)",
+                    (user.namespace, "assistant", reply or ""),
+                )
+                cur.execute(
+                    "INSERT INTO jarvis_usage (user_ns, kind) VALUES (%s, %s)",
+                    (user.namespace, kind),
+                )
 
     # per-user settings
     def get_setting(self, user, key):

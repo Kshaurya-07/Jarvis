@@ -50,13 +50,18 @@ class UsageLimiter:
         return "search" if kind == "search" else "Gemini"
 
     def check(self, user: Optional[UserIdentity] = None, kind: str = "gemini") -> None:
-        """Raise 429 if the user is over either cap for this kind."""
+        """Raise 429 if the user is over either cap for this kind.
+
+        One store query for both windows (``count_usage_both``): the
+        check runs before the model call, so two separate COUNT queries
+        would be two Neon connections on a cold chat.
+        """
         u = resolve_user(user)
         store = get_user_store()
         now = time.time()
         per_hour, per_day = self._caps_for(kind)
         label = self._label(kind)
-        hour_count = store.count_usage_since(u, kind, now - 3600)
+        hour_count, day_count = store.count_usage_both(u, kind, now - 3600, now - 86400)
         if hour_count >= per_hour:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -70,7 +75,6 @@ class UsageLimiter:
                 ),
                 headers={"Retry-After": "3600"},
             )
-        day_count = store.count_usage_since(u, kind, now - 86400)
         if day_count >= per_day:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
