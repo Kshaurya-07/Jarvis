@@ -403,13 +403,13 @@ document.addEventListener("DOMContentLoaded", () => {
       wizardKeyInput.value = "";
       if (wizardKeyMessageEl) wizardKeyMessageEl.textContent = "";
       await refreshMe();
-      // Setup just completed: advance to the Connectors step (step 3).
-      if (meState.authenticated && meState.has_key) {
-        wizardVisible = true;
-        if (wizardOverlay) wizardOverlay.style.display = "flex";
-        showWizardStep(3);
-        syncSignInPrompts();
-      }
+      // Step 2 verified: re-evaluate through the single source of truth
+      // (updateWizard) so step 3's popup force-appears. refreshMe()
+      // already called updateWizard(); this keeps the forced sequence
+      // (step 1 -> verify -> step 2 forced -> complete -> step 3) in one
+      // place instead of a manual show-step-3 block.
+      updateWizard();
+      syncSignInPrompts();
     } catch (err) {
       if (wizardKeyMessageEl) wizardKeyMessageEl.textContent = "Couldn't save that key: " + err.message;
     } finally {
@@ -448,13 +448,34 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // --- Connectors: Gmail + Google Calendar (Connectors view) ---
-  // One Google connection serves both connectors (same read-only scopes).
-  // GET /api/auth/google/url -> Google's own sign-in page; Google redirects
-  // back to /api/auth/google/callback, which sends the browser to
-  // /mobile/?google=connected (or ?google=error). Status + disconnect go
-  // through /api/auth/google/status and /api/auth/google/disconnect.
+  // --- Connectors catalogue (Piece 4) ---
+  // GET /api/connectors/catalog drives the catalogue: a search input, category
+  // chips built from the data returned, and Connected / Available / Coming
+  // soon sections. No app names are hardcoded here — cards render from the
+  // API response only. Google connectors share one Google connection:
+  // connecting one connects all of them, disconnecting (POST
+  // /api/auth/google/disconnect) disconnects all of them. The "machines"
+  // entry (provider "device") opens the Devices view instead of connecting.
+  // Coming-soon entries get a badge and no working Connect button — a
+  // connection is never faked. If the catalogue can't load, the static
+  // Gmail + Calendar fallback cards are shown instead (same endpoints,
+  // same copy as before) — never an empty catalogue.
+  // Connect flow: GET /api/auth/google/url -> Google's own sign-in page;
+  // Google redirects back to /api/auth/google/callback, which sends the
+  // browser to /mobile/?google=connected (or ?google=error). Status +
+  // disconnect go through /api/auth/google/status and
+  // /api/auth/google/disconnect.
   const connectorsStatusEl = document.getElementById("connectors-status");
+  const connectorsCatalogEl = document.getElementById("connectors-catalog");
+  const connectorsCatalogListEl = document.getElementById("connectors-catalog-list");
+  const connectorsSearchInput = document.getElementById("connectors-search-input");
+  const connectorsCategoryChipsEl = document.getElementById("connectors-category-chips");
+  const connectorsFallbackEl = document.getElementById("connectors-fallback");
+  const connectorsMachinesSummaryEl = document.getElementById("connectors-machines-summary");
+  const connectorsMachinesCountEl = document.getElementById("connectors-machines-count");
+  const connectorsMachinesTextEl = document.getElementById("connectors-machines-text");
+  const connectorsMachinesOpenBtn = document.getElementById("connectors-machines-open-btn");
+  // Fallback static cards (shown only when the catalogue can't load).
   const connectorGmailStateEl = document.getElementById("connector-gmail-state");
   const connectorCalendarStateEl = document.getElementById("connector-calendar-state");
   const connectorGmailBadgeEl = document.getElementById("connector-gmail-badge");
@@ -464,10 +485,206 @@ document.addEventListener("DOMContentLoaded", () => {
   const connectorCalendarConnectBtn = document.getElementById("connector-calendar-connect-btn");
   const connectorCalendarDisconnectBtn = document.getElementById("connector-calendar-disconnect-btn");
 
+  let catalogConnectors = [];
+  let catalogSearch = "";
+  let catalogCategory = "All";
+
   function setConnectorsStatus(msg) {
     if (connectorsStatusEl) connectorsStatusEl.textContent = msg || "";
   }
 
+  function catalogBadge(connector) {
+    if (connector.status === "connected") return '<span class="badge badge-green">Connected</span>';
+    if (connector.status === "available") return '<span class="badge badge-blue">Available</span>';
+    return '<span class="badge badge-grey">Coming soon</span>';
+  }
+
+  function renderConnectorCard(connector) {
+    const card = document.createElement("div");
+    card.className = "card connector-card";
+    const desc = connector.description || connector.permission || "";
+    let html = '<div class="connector-head"><h4>' + escapeHtml(connector.name || connector.id || "Connector") + "</h4>" + catalogBadge(connector) + "</div>";
+    if (desc) html += '<p class="settings-subtext">' + escapeHtml(desc) + "</p>";
+    if (connector.status === "connected" && connector.account_email) {
+      html += '<p class="key-status">Connected as ' + escapeHtml(connector.account_email) + ".</p>";
+    }
+    if (connector.status === "available" && connector.provider === "google"
+        && Array.isArray(connector.missing_scopes) && connector.missing_scopes.length > 0) {
+      html += '<p class="key-status">Reconnect to enable — this needs extra Google permissions.</p>';
+    }
+    card.innerHTML = html;
+    const actions = document.createElement("div");
+    actions.className = "device-card-actions";
+    if (connector.provider === "device") {
+      const openBtn = document.createElement("button");
+      openBtn.className = "btn-secondary";
+      openBtn.type = "button";
+      openBtn.textContent = "Open Devices";
+      openBtn.style.cssText = "width:100%; padding:0.5rem; cursor:pointer;";
+      openBtn.addEventListener("click", () => showView("devices"));
+      actions.appendChild(openBtn);
+    } else if (connector.status === "connected") {
+      const disconnectBtn = document.createElement("button");
+      disconnectBtn.className = "btn-secondary";
+      disconnectBtn.type = "button";
+      disconnectBtn.textContent = connector.provider === "google"
+        ? "Disconnect all Google connectors"
+        : "Disconnect";
+      disconnectBtn.style.cssText = "width:100%; padding:0.5rem; cursor:pointer;";
+      disconnectBtn.addEventListener("click", disconnectGoogle);
+      actions.appendChild(disconnectBtn);
+    } else if (connector.status === "available") {
+      const connectBtn = document.createElement("button");
+      connectBtn.className = "btn-primary";
+      connectBtn.type = "button";
+      connectBtn.textContent = "Connect " + (connector.name || "connector");
+      connectBtn.style.cssText = "width:100%; padding:0.6rem; border:none; cursor:pointer;";
+      connectBtn.addEventListener("click", () => connectConnector(connector));
+      actions.appendChild(connectBtn);
+    }
+    // "coming_soon": badge only, no button — never fake a connection.
+    if (actions.childNodes.length > 0) card.appendChild(actions);
+    return card;
+  }
+
+  function renderCatalog() {
+    if (!connectorsCatalogListEl) return;
+    const q = catalogSearch.trim().toLowerCase();
+    const filtered = catalogConnectors.filter((c) => {
+      if (catalogCategory !== "All" && (c.category || "Other") !== catalogCategory) return false;
+      if (q && !(c.name || "").toLowerCase().includes(q)) return false;
+      return true;
+    });
+    connectorsCatalogListEl.innerHTML = "";
+    const sections = [["connected", "Connected"], ["available", "Available"], ["coming_soon", "Coming soon"]];
+    let any = false;
+    sections.forEach(([status, title]) => {
+      const items = filtered.filter((c) => c.status === status);
+      if (items.length === 0) return;
+      any = true;
+      const heading = document.createElement("h3");
+      heading.className = "view-group-title";
+      heading.textContent = title;
+      connectorsCatalogListEl.appendChild(heading);
+      items.forEach((c) => connectorsCatalogListEl.appendChild(renderConnectorCard(c)));
+    });
+    if (!any) {
+      connectorsCatalogListEl.innerHTML = '<div class="empty-state">No connectors match that search.</div>';
+    }
+  }
+
+  function buildCategoryChips() {
+    if (!connectorsCategoryChipsEl) return;
+    const categories = [];
+    catalogConnectors.forEach((c) => {
+      const cat = c.category || "Other";
+      if (!categories.includes(cat)) categories.push(cat);
+    });
+    connectorsCategoryChipsEl.innerHTML = "";
+    ["All"].concat(categories).forEach((cat) => {
+      const chip = document.createElement("button");
+      chip.className = "chip-btn" + (catalogCategory === cat ? " active" : "");
+      chip.type = "button";
+      chip.textContent = cat;
+      chip.setAttribute("aria-pressed", catalogCategory === cat ? "true" : "false");
+      chip.addEventListener("click", () => {
+        catalogCategory = cat;
+        buildCategoryChips();
+        renderCatalog();
+      });
+      connectorsCategoryChipsEl.appendChild(chip);
+    });
+  }
+
+  if (connectorsSearchInput) {
+    connectorsSearchInput.addEventListener("input", () => {
+      catalogSearch = connectorsSearchInput.value || "";
+      renderCatalog();
+    });
+  }
+
+  if (connectorsMachinesOpenBtn) {
+    connectorsMachinesOpenBtn.addEventListener("click", () => showView("devices"));
+  }
+
+  // Machines summary at the top of the Connectors view: paired count +
+  // how many are online (approved + last_seen_at within the last 2
+  // minutes). If none are online but some were seen within 10 minutes,
+  // say so honestly instead. Hidden entirely if the list can't load.
+  async function loadConnectorsMachinesSummary() {
+    if (!connectorsMachinesSummaryEl) return;
+    try {
+      const resp = await apiFetch("/api/devices", { cache: "no-store" });
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const devices = await resp.json();
+      const list = Array.isArray(devices) ? devices : [];
+      const now = Date.now();
+      const isRecent = (d, minutes) => {
+        if (d.status !== "approved" || !d.last_seen_at) return false;
+        const seen = new Date(d.last_seen_at).getTime();
+        return !Number.isNaN(seen) && (now - seen) <= minutes * 60 * 1000;
+      };
+      const online = list.filter((d) => isRecent(d, 2)).length;
+      const seenRecently = list.filter((d) => isRecent(d, 10)).length;
+      let text = list.length + (list.length === 1 ? " machine" : " machines")
+        + " paired · " + online + " online";
+      if (online === 0 && seenRecently > 0) {
+        text += " · " + seenRecently + " seen recently";
+      }
+      if (connectorsMachinesCountEl) connectorsMachinesCountEl.textContent = String(list.length);
+      if (connectorsMachinesTextEl) connectorsMachinesTextEl.textContent = text;
+      connectorsMachinesSummaryEl.style.display = "block";
+    } catch (_) {
+      connectorsMachinesSummaryEl.style.display = "none";
+    }
+  }
+
+  function showConnectorsFallback(msg) {
+    if (connectorsCatalogEl) connectorsCatalogEl.style.display = "none";
+    if (connectorsFallbackEl) connectorsFallbackEl.style.display = "block";
+    setConnectorsStatus(msg);
+  }
+
+  function showConnectorsCatalog(counts) {
+    if (connectorsFallbackEl) connectorsFallbackEl.style.display = "none";
+    if (connectorsCatalogEl) connectorsCatalogEl.style.display = "block";
+    if (counts) {
+      setConnectorsStatus(counts.total + " connectors · " + counts.connected + " connected · "
+        + counts.available + " available · " + counts.coming_soon + " coming soon.");
+    } else {
+      setConnectorsStatus("");
+    }
+  }
+
+  async function loadConnectorsCatalog() {
+    if (!connectorsStatusEl) return;
+    loadConnectorsMachinesSummary();
+    try {
+      const resp = await apiFetch("/api/connectors/catalog", { cache: "no-store" });
+      if (resp.status === 401) {
+        showConnectorsFallback("Sign in with Google above to connect apps.");
+        setConnectorState(false);
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const data = await resp.json();
+      catalogConnectors = Array.isArray(data.connectors) ? data.connectors : [];
+      catalogSearch = "";
+      catalogCategory = "All";
+      if (connectorsSearchInput) connectorsSearchInput.value = "";
+      buildCategoryChips();
+      renderCatalog();
+      showConnectorsCatalog(data.counts || null);
+    } catch (e) {
+      showConnectorsFallback("Couldn't load the full catalogue — showing Gmail and Calendar.");
+      await loadConnectorsStatus();
+      // loadConnectorsStatus sets its own status line; keep the fallback
+      // notice visible so the user knows the full catalogue didn't load.
+      setConnectorsStatus("Couldn't load the full catalogue — showing Gmail and Calendar.");
+    }
+  }
+
+  // --- Fallback static cards: existing Gmail/Calendar flow, unchanged ---
   function setConnectorBadge(el, connected) {
     if (!el) return;
     el.textContent = connected ? "Available" : "Requires permission";
@@ -514,10 +731,11 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  async function connectGoogle() {
+  async function connectConnector(connector) {
+    const connectUrl = (connector && connector.connect_url) || "/api/auth/google/url";
     setConnectorsStatus("Opening Google…");
     try {
-      const resp = await apiFetch("/api/auth/google/url", { cache: "no-store" });
+      const resp = await apiFetch(connectUrl, { cache: "no-store" });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(friendlyDetail(data.detail, "Couldn't start the Google connection — please try again."));
       if (!data.auth_url) throw new Error("Couldn't start the Google connection — please try again.");
@@ -527,15 +745,20 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  function connectGoogle() {
+    connectConnector(null);
+  }
+
   async function disconnectGoogle() {
-    if (!window.confirm("Disconnect Google? Jarvis will no longer be able to read your Gmail or Calendar. You can reconnect any time.")) return;
+    if (!window.confirm("Disconnect Google? Jarvis will no longer be able to read any of your connected Google apps — Gmail, Calendar and the rest. You can reconnect any time.")) return;
     setConnectorsStatus("Disconnecting…");
     try {
       const resp = await apiFetch("/api/auth/google/disconnect", { method: "POST" });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(friendlyDetail(data.detail, "Couldn't disconnect — please try again."));
-      setConnectorsStatus("Disconnected — Gmail and Calendar are no longer connected.");
+      setConnectorsStatus("Disconnected — your Google apps are no longer connected.");
       setConnectorState(false);
+      loadConnectorsCatalog();
     } catch (e) {
       setConnectorsStatus(e.message || "Couldn't disconnect — please try again.");
     }
@@ -554,8 +777,8 @@ document.addEventListener("DOMContentLoaded", () => {
     let result = null;
     try { result = new URLSearchParams(window.location.search).get("google"); } catch (_) {}
     if (result === "connected") {
-      setConnectorsStatus("Google connected — Gmail and Calendar are ready.");
-      loadConnectorsStatus();
+      setConnectorsStatus("Google connected — your Google apps are ready.");
+      loadConnectorsCatalog();
     } else if (result === "error") {
       setConnectorsStatus("Couldn't connect Google — please try again.");
     }
@@ -810,6 +1033,21 @@ document.addEventListener("DOMContentLoaded", () => {
   refreshMe();
   loadConnectorsStatus();
   setInterval(checkHealth, 15000);
+
+  // The wizard must force-appear whenever a step is pending — including
+  // after a back-forward-cache restore or a tab switch, which do not
+  // reload the page. Re-evaluate on pageshow and on becoming visible:
+  // step 1 -> verify -> step 2 forced -> complete -> step 3, with no way
+  // to skip steps 1-2.
+  window.addEventListener("pageshow", function () { refreshMe(); });
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) refreshMe();
+  });
+
+  // A linked Companion (lock-and-key) resumes receiving relayed commands
+  // after a reload: show its banner and restart the poller.
+  updateLinkedBanner();
+  startLinkedPoller();
 
   // Load saved gateway URL on initialization (non-sensitive host config)
   if (remoteGatewayUrlInput) {
@@ -1429,9 +1667,10 @@ document.addEventListener("DOMContentLoaded", () => {
     // Lazy-load each view's data when it is first shown.
     if (name === "ideas") loadIdeas();
     if (name === "library") loadLibraryTab(libraryTab);
-    if (name === "connectors") loadConnectorsStatus();
+    if (name === "connectors") loadConnectorsCatalog();
     if (name === "activity") loadActivity();
-    if (name === "devices") loadDevices();
+    if (name === "devices") { loadDevices(); startDevicesAutoRefresh(); }
+    else stopDevicesAutoRefresh();
     if (name === "settings") { loadDataBackups(); loadDevicesSummary(); }
     if (name === "chat") chatStream.scrollTop = chatStream.scrollHeight;
   }
@@ -1910,8 +2149,14 @@ document.addEventListener("DOMContentLoaded", () => {
   const pairingCodeDisplay = document.getElementById("pairing-code-display");
   const pairingCodeValue = document.getElementById("pairing-code-value");
   const pairingCodeExpiry = document.getElementById("pairing-code-expiry");
-  const pairingCodeRegenerateBtn = document.getElementById("pairing-code-regenerate-btn");
   const pairingCodeStatus = document.getElementById("pairing-code-status");
+  const linkedDeviceBanner = document.getElementById("linked-device-banner");
+  const linkedDeviceText = document.getElementById("linked-device-text");
+  const unlinkDeviceBtn = document.getElementById("unlink-device-btn");
+  const linkCodeInput = document.getElementById("link-code-input");
+  const linkDeviceNameInput = document.getElementById("link-device-name-input");
+  const linkDeviceBtn = document.getElementById("link-device-btn");
+  const linkDeviceStatus = document.getElementById("link-device-status");
   const commandDeviceSelect = document.getElementById("command-device-select");
   const commandTypeSelect = document.getElementById("command-type-select");
   const commandArgsEl = document.getElementById("command-args");
@@ -1937,7 +2182,7 @@ document.addEventListener("DOMContentLoaded", () => {
     { type: "list_files", label: "List files in the bridge workspace", gated: false, args: [{ key: "subfolder", label: "Subfolder (optional)", placeholder: "", optional: true }] },
     { type: "read_text_file", label: "Read a text file", gated: false, args: [{ key: "filename", label: "Filename", placeholder: "notes/todo.md", required: true }] },
     { type: "create_note", label: "Create a note on the device", gated: true, args: [{ key: "title", label: "Note title", placeholder: "Shopping list", required: true }, { key: "content", label: "Note text", placeholder: "", textarea: true }] },
-    { type: "open_application", label: "Open an application", gated: true, args: [{ key: "app_name", label: "Application", select: ["notepad", "calculator", "paint", "explorer", "cmd"], required: true }] },
+    { type: "open_application", label: "Open an application", gated: true, args: [{ key: "app_name", label: "Application", select: ["notepad", "calculator", "paint", "explorer", "cmd", "chrome", "edge", "firefox", "code", "word", "excel", "powerpoint", "slack", "spotify", "zoom", "vlc"], required: true }] },
     { type: "capture_screenshot", label: "Capture a screenshot", gated: true, args: [] },
   ];
 
@@ -1983,9 +2228,9 @@ document.addEventListener("DOMContentLoaded", () => {
     setDevicesStatus("");
   }
 
-  async function loadDevicesList() {
+  async function loadDevicesList(quiet) {
     if (!devicesListEl) return;
-    devicesListEl.innerHTML = '<div class="empty-state">Loading…</div>';
+    if (!quiet) devicesListEl.innerHTML = '<div class="empty-state">Loading…</div>';
     try {
       const resp = await apiFetch("/api/devices", { cache: "no-store" });
       if (resp.status === 401) {
@@ -1998,14 +2243,80 @@ document.addEventListener("DOMContentLoaded", () => {
       renderDevices(Array.isArray(devices) ? devices : []);
       renderCommandDeviceSelect(Array.isArray(devices) ? devices : []);
     } catch (e) {
-      devicesListEl.innerHTML = '<div class="empty-state">Couldn\'t load your devices — please try again.</div>';
+      if (!quiet) devicesListEl.innerHTML = '<div class="empty-state">Couldn\'t load your devices — please try again.</div>';
     }
+  }
+
+  // Live status helpers (Piece 4): the devices list may carry live_status
+  // + live_updated_at per device, reported by the bridge's --poll loop.
+  // Only fields that are present are shown; nothing is invented.
+  function formatBytes(bytes) {
+    if (typeof bytes !== "number" || !isFinite(bytes) || bytes < 0) return null;
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    let value = bytes;
+    let unit = 0;
+    while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+    return (value >= 100 || unit === 0 ? value.toFixed(0) : value.toFixed(1)) + " " + units[unit];
+  }
+
+  function formatLiveUpdatedAgo(iso) {
+    if (!iso) return null;
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return null;
+    const secs = Math.max(0, Math.round((Date.now() - d.getTime()) / 1000));
+    if (secs < 60) return { text: "last updated " + secs + "s ago", ageMs: secs * 1000 };
+    const mins = Math.floor(secs / 60);
+    if (mins < 60) return { text: "last updated " + mins + "m ago", ageMs: mins * 60 * 1000 };
+    return { text: "last updated " + Math.floor(mins / 60) + "h ago", ageMs: mins * 60 * 1000 };
+  }
+
+  function renderLiveStatusHtml(device) {
+    const live = device.live_status;
+    if (!live) return '<p class="settings-subtext">No live status yet — start the bridge with --poll.</p>';
+    const stats = [];
+    if (typeof live.battery_percent === "number") {
+      stats.push({ label: "Battery", value: live.battery_percent + "%"
+        + (live.power_plugged === true ? " · plugged in" : live.power_plugged === false ? " · on battery" : "") });
+    }
+    if (typeof live.memory_percent === "number") {
+      stats.push({ label: "Memory", value: live.memory_percent + "% used" });
+    }
+    if (typeof live.storage_free_bytes === "number") {
+      const free = formatBytes(live.storage_free_bytes);
+      if (free) stats.push({ label: "Free storage", value: free });
+    }
+    if (Array.isArray(live.processes)) {
+      stats.push({ label: "Running apps", value: String(live.processes.length) });
+    }
+    let html = "";
+    if (stats.length > 0) {
+      html += '<div class="live-status-grid">' + stats.map((s) =>
+        '<div class="live-stat"><div class="live-stat-label">' + escapeHtml(s.label) + '</div><div class="live-stat-value">' + escapeHtml(s.value) + "</div></div>").join("") + "</div>";
+    }
+    const ago = formatLiveUpdatedAgo(device.live_updated_at || live.reported_at);
+    if (ago) {
+      let note = ago.text;
+      if (ago.ageMs > 5 * 60 * 1000) note += " — bridge may be offline";
+      html += '<p class="settings-subtext">' + escapeHtml(note) + ".</p>";
+    }
+    return html;
+  }
+
+  // Auto-refresh the devices list every 30s while the Devices view is
+  // open; the timer stops as soon as the view is left (see showView).
+  let devicesRefreshTimer = null;
+  function startDevicesAutoRefresh() {
+    stopDevicesAutoRefresh();
+    devicesRefreshTimer = setInterval(() => { loadDevicesList(true); }, 30000);
+  }
+  function stopDevicesAutoRefresh() {
+    if (devicesRefreshTimer) { clearInterval(devicesRefreshTimer); devicesRefreshTimer = null; }
   }
 
   function renderDevices(devices) {
     if (!devicesListEl) return;
     if (devices.length === 0) {
-      devicesListEl.innerHTML = '<div class="empty-state">No devices paired yet. Pair your laptop above to send it commands from here.</div>';
+      devicesListEl.innerHTML = '<div class="empty-state">No devices linked yet. Generate a code above, or enter a code from your other device.</div>';
       return;
     }
     devicesListEl.innerHTML = "";
@@ -2013,11 +2324,17 @@ document.addEventListener("DOMContentLoaded", () => {
       const card = document.createElement("div");
       card.className = "card device-card";
       const typeLabel = device.device_type ? device.device_type.charAt(0).toUpperCase() + device.device_type.slice(1) : "Device";
+      // Linked via Companion (this browser, lock-and-key) vs a bridge
+      // machine: the server sets app_version, never the client.
+      const kindBadge = device.app_version === COMPANION_APP_VERSION
+        ? '<span class="badge badge-blue">Linked via Companion</span>'
+        : '<span class="badge badge-grey">Bridge</span>';
       card.innerHTML =
-        '<div class="connector-head"><h4>' + escapeHtml(device.name || "Unnamed device") + "</h4>" + deviceStatusBadge(device.status) + "</div>" +
+        '<div class="connector-head"><h4>' + escapeHtml(device.name || "Unnamed device") + "</h4>" + deviceStatusBadge(device.status) + kindBadge + "</div>" +
         '<p class="settings-subtext">' + escapeHtml(typeLabel) +
         (device.platform ? " · " + escapeHtml(device.platform) : "") +
         " · " + escapeHtml(formatLastSeen(device.last_seen_at)) + "</p>" +
+        renderLiveStatusHtml(device) +
         (device.token_hint ? '<p class="settings-subtext">Secret ends in …' + escapeHtml(device.token_hint) + "</p>" : "") +
         '<div class="device-card-actions"></div>';
       const actions = card.querySelector(".device-card-actions");
@@ -2076,19 +2393,69 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   async function removeDevice(deviceId, name) {
-    if (!window.confirm("Remove '" + (name || "this device") + "'? Its secret stops working immediately and its open commands are cancelled. You can pair it again any time.")) return;
+    if (!window.confirm("Remove '" + (name || "this device") + "'? Its secret stops working immediately and its open commands are cancelled. You can link it again any time.")) return;
     try {
       const resp = await apiFetch("/api/devices/" + encodeURIComponent(deviceId), { method: "DELETE" });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(friendlyDetail(data.detail, "Couldn't remove that device — please try again."));
       setDevicesStatus("Device removed.");
+      const linked = loadLinkedDevice();
+      if (linked && linked.device_id === deviceId) {
+        clearLinkedDevice();
+        stopLinkedPoller();
+        updateLinkedBanner();
+      }
       await loadDevices();
     } catch (e) {
       setDevicesStatus(e.message || "Couldn't remove that device — please try again.");
     }
   }
 
-  // --- Pairing code (one-time 6-digit code, 5 minutes) ---
+  // --- Lock-and-key linking (one-time 6-digit code, 5 minutes) ---
+  // One device generates a code (POST /api/devices/pairing-code); the
+  // other device enters it here (POST /api/devices/link). The code is
+  // single-use and scoped to this user, and the new device starts
+  // 'pending' until it is approved — on the device that generated the
+  // code — so a mistyped code cannot link silently. No terminal, no
+  // downloads: the bridge is only the advanced path for full laptop
+  // control (see the <details> in the panel).
+  // This browser's linked identity lives in localStorage
+  // (jarvis_linked_device): {device_id, device_secret, name}. The secret
+  // is per-device and revocable (removing the device kills it); it is the
+  // only credential that lets this browser poll for relayed commands.
+  const LINKED_DEVICE_KEY = "jarvis_linked_device";
+  const COMPANION_APP_VERSION = "companion-web-1.0";
+
+  function loadLinkedDevice() {
+    try {
+      const raw = localStorage.getItem(LINKED_DEVICE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || !parsed.device_id || !parsed.device_secret) return null;
+      return parsed;
+    } catch (_) { return null; }
+  }
+
+  function saveLinkedDevice(identity) {
+    try { localStorage.setItem(LINKED_DEVICE_KEY, JSON.stringify(identity)); } catch (_) {}
+  }
+
+  function clearLinkedDevice() {
+    try { localStorage.removeItem(LINKED_DEVICE_KEY); } catch (_) {}
+  }
+
+  function guessDeviceType() {
+    try { return /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent || "") ? "phone" : "laptop"; } catch (_) { return "laptop"; }
+  }
+
+  function updateLinkedBanner() {
+    const linked = loadLinkedDevice();
+    if (!linkedDeviceBanner) return;
+    if (!linked) { linkedDeviceBanner.style.display = "none"; return; }
+    linkedDeviceBanner.style.display = "block";
+    if (linkedDeviceText) linkedDeviceText.textContent = "This browser is linked as \u201c" + (linked.name || "Unnamed device") + "\u201d. Approve it in Your devices below — until then it cannot receive commands.";
+  }
+
   function stopPairingCountdown() {
     if (pairingCountdownTimer) { clearInterval(pairingCountdownTimer); pairingCountdownTimer = null; }
   }
@@ -2125,8 +2492,109 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  async function linkThisDevice() {
+    const code = (linkCodeInput ? linkCodeInput.value : "").replace(/\D/g, "").trim();
+    if (code.length !== 6) {
+      if (linkDeviceStatus) linkDeviceStatus.textContent = "Enter the 6-digit code shown on your other device.";
+      return;
+    }
+    const name = (linkDeviceNameInput && linkDeviceNameInput.value.trim()) || (guessDeviceType() === "phone" ? "My Phone" : "My Laptop");
+    if (linkDeviceBtn) linkDeviceBtn.disabled = true;
+    if (linkDeviceStatus) linkDeviceStatus.textContent = "Linking…";
+    try {
+      const resp = await apiFetch("/api/devices/link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pairing_code: code,
+          name: name,
+          device_type: guessDeviceType(),
+          platform: (navigator.platform || "web"),
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(friendlyDetail(data.detail, "Couldn't link this device — please check the code and try again."));
+      saveLinkedDevice({ device_id: data.device_id, device_secret: data.device_secret, name: data.name });
+      if (linkCodeInput) linkCodeInput.value = "";
+      if (linkDeviceStatus) linkDeviceStatus.textContent = "Linked — approve it in Your devices below, on the device that generated the code.";
+      updateLinkedBanner();
+      startLinkedPoller();
+      await loadDevices();
+    } catch (e) {
+      if (linkDeviceStatus) linkDeviceStatus.textContent = e.message || "Couldn't link this device — please try again.";
+    } finally {
+      if (linkDeviceBtn) linkDeviceBtn.disabled = false;
+    }
+  }
+
+  async function unlinkThisBrowser() {
+    const linked = loadLinkedDevice();
+    if (!linked) return;
+    if (!window.confirm("Unlink this browser from '" + (linked.name || "this device") + "'? It will stop receiving commands.")) return;
+    try {
+      await apiFetch("/api/devices/" + encodeURIComponent(linked.device_id), { method: "DELETE" });
+    } catch (_) { /* already gone server-side; clear locally anyway */ }
+    clearLinkedDevice();
+    stopLinkedPoller();
+    updateLinkedBanner();
+    await loadDevices();
+  }
+
+  // --- This browser as a command receiver (lock-and-key relay) ---
+  // A linked Companion polls the same pending-commands endpoint the
+  // bridge uses, with its own device secret. The browser can only
+  // answer "ping" honestly — everything else needs the bridge on the
+  // laptop, so those commands fail with a clear message instead of a
+  // fake result. Polls every 10s, only while this browser is linked.
+  let linkedPollTimer = null;
+
+  async function pollLinkedCommands() {
+    const linked = loadLinkedDevice();
+    if (!linked) return;
+    let resp;
+    try {
+      resp = await fetch((getBaseUrl() || "") + "/api/devices/commands/pending", {
+        headers: { "X-Device-Id": linked.device_id, "Authorization": "Bearer " + linked.device_secret },
+        cache: "no-store",
+      });
+    } catch (_) { return; /* offline — retry next cycle */ }
+    if (resp.status === 403) return; // not approved yet — wait for approval
+    if (!resp.ok) return;
+    const data = await resp.json().catch(() => ({}));
+    for (const cmd of (data.commands || [])) {
+      const cid = cmd.command_id;
+      if (!cid) continue;
+      let body;
+      if (cmd.command_type === "ping") {
+        body = { status: "succeeded", output: JSON.stringify({ device_id: "pong", timestamp: new Date().toISOString() }) };
+      } else {
+        body = { status: "failed", error: "Not available in this browser — install the bridge on this laptop for full control." };
+      }
+      try {
+        await fetch((getBaseUrl() || "") + "/api/devices/commands/" + encodeURIComponent(cid) + "/result", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Device-Id": linked.device_id, "Authorization": "Bearer " + linked.device_secret },
+          body: JSON.stringify(body),
+        });
+      } catch (_) { /* report failed — the command will expire server-side */ }
+    }
+  }
+
+  function startLinkedPoller() {
+    if (linkedPollTimer) return;
+    if (!loadLinkedDevice()) return;
+    linkedPollTimer = setInterval(pollLinkedCommands, 10000);
+    pollLinkedCommands();
+  }
+
+  function stopLinkedPoller() {
+    if (linkedPollTimer) { clearInterval(linkedPollTimer); linkedPollTimer = null; }
+  }
+
   if (pairDeviceBtn) pairDeviceBtn.addEventListener("click", generatePairingCode);
-  if (pairingCodeRegenerateBtn) pairingCodeRegenerateBtn.addEventListener("click", generatePairingCode);
+  if (linkDeviceBtn) linkDeviceBtn.addEventListener("click", linkThisDevice);
+  if (unlinkDeviceBtn) unlinkDeviceBtn.addEventListener("click", unlinkThisBrowser);
+  if (linkCodeInput) linkCodeInput.addEventListener("keydown", function (ev) { if (ev.key === "Enter" && linkDeviceBtn) linkDeviceBtn.click(); });
 
   // --- Command composer ---
   function buildCommandTypeOptions() {
@@ -2394,8 +2862,8 @@ document.addEventListener("DOMContentLoaded", () => {
       const list = Array.isArray(devices) ? devices : [];
       const approved = list.filter((d) => d.status === "approved").length;
       settingsDevicesSummary.textContent = list.length === 0
-        ? "No devices paired yet."
-        : list.length + (list.length === 1 ? " device" : " devices") + " paired — " + approved + " approved.";
+        ? "No devices linked yet."
+        : list.length + (list.length === 1 ? " device" : " devices") + " linked — " + approved + " approved.";
     } catch (e) {
       settingsDevicesSummary.textContent = "Couldn't check your devices — please try again.";
     }

@@ -14,6 +14,16 @@ from app.tools.search_tools import web_search
 from app.tools.briefing_tools import get_daily_briefing
 from app.tools.gmail_tools import list_gmail_messages, summarize_gmail_messages
 from app.tools.calendar_tools import list_calendar_events, summarize_calendar_events
+from app.tools.google_workspace_tools import (
+    list_drive_files,
+    list_google_contacts,
+    list_google_forms,
+    list_google_tasks,
+    read_google_doc,
+    read_google_sheet,
+    read_google_slides,
+)
+from app.tools.device_tools import get_device_live_status, send_device_command
 from app.tools.browser_automation_tools import (
     browser_navigate,
     browser_read_page,
@@ -339,6 +349,80 @@ class ToolRegistry:
                 "time_min": str(t_min).strip() if t_min else None,
                 "time_max": str(t_max).strip() if t_max else None,
                 "calendar_id": str(cal_id).strip() if cal_id else "primary",
+            }
+
+        elif name == "list_drive_files":
+            max_res = args.get("max_results", 10)
+            try:
+                max_res_int = int(max_res)
+            except Exception:
+                max_res_int = 10
+            return {"max_results": max_res_int}
+
+        elif name == "read_google_doc":
+            doc_id = args.get("doc_id")
+            if not doc_id or not isinstance(doc_id, str):
+                raise ValueError("Argument 'doc_id' is required and must be a non-empty string.")
+            return {"doc_id": doc_id.strip()}
+
+        elif name == "read_google_sheet":
+            sheet_id = args.get("sheet_id")
+            if not sheet_id or not isinstance(sheet_id, str):
+                raise ValueError("Argument 'sheet_id' is required and must be a non-empty string.")
+            cell_range = args.get("range")
+            return {
+                "sheet_id": sheet_id.strip(),
+                "range_": str(cell_range).strip() if cell_range else None,
+            }
+
+        elif name == "read_google_slides":
+            pres_id = args.get("presentation_id")
+            if not pres_id or not isinstance(pres_id, str):
+                raise ValueError("Argument 'presentation_id' is required and must be a non-empty string.")
+            return {"presentation_id": pres_id.strip()}
+
+        elif name == "list_google_contacts":
+            max_res = args.get("max_results", 10)
+            try:
+                max_res_int = int(max_res)
+            except Exception:
+                max_res_int = 10
+            return {"max_results": max_res_int}
+
+        elif name == "list_google_tasks":
+            max_res = args.get("max_results", 10)
+            try:
+                max_res_int = int(max_res)
+            except Exception:
+                max_res_int = 10
+            return {"max_results": max_res_int}
+
+        elif name == "list_google_forms":
+            max_res = args.get("max_results", 10)
+            try:
+                max_res_int = int(max_res)
+            except Exception:
+                max_res_int = 10
+            return {"max_results": max_res_int}
+
+        elif name == "get_device_live_status":
+            return {
+                "device_id": str(args.get("device_id")).strip() if args.get("device_id") else None,
+                "device_name": str(args.get("device_name")).strip() if args.get("device_name") else None,
+            }
+
+        elif name == "send_device_command":
+            cmd_type = args.get("command_type")
+            if not cmd_type or not isinstance(cmd_type, str):
+                raise ValueError("Argument 'command_type' is required and must be a non-empty string.")
+            cmd_args = args.get("arguments") or {}
+            if not isinstance(cmd_args, dict):
+                raise ValueError("Argument 'arguments' must be a JSON object.")
+            return {
+                "device_id": str(args.get("device_id")).strip() if args.get("device_id") else None,
+                "device_name": str(args.get("device_name")).strip() if args.get("device_name") else None,
+                "command_type": cmd_type.strip(),
+                "arguments": cmd_args,
             }
 
         elif name == "browser_navigate":
@@ -867,6 +951,209 @@ tool_registry.register(
         "required": [],
     },
     func=summarize_calendar_events,
+)
+
+# --- Register Piece 4 Tools (Google Workspace + Devices, cloud-safe) ---
+# Per-user Google tokens / the caller's own devices only — never in
+# CLOUD_EXCLUDED_TOOLS: they work in cloud mode.
+
+tool_registry.register(
+    name="list_drive_files",
+    description=(
+        "List the user's recently modified Google Drive files (name, type, "
+        "modified time, size). Strictly read-only: does not upload, edit, "
+        "or delete files."
+    ),
+    parameters={
+        "type": "OBJECT",
+        "properties": {
+            "max_results": {
+                "type": "INTEGER",
+                "description": "Maximum files to return (1 to 10, default 10).",
+            },
+        },
+        "required": [],
+    },
+    func=list_drive_files,
+)
+
+tool_registry.register(
+    name="read_google_doc",
+    description=(
+        "Read a Google Doc as plain text. Strictly read-only: does not edit "
+        "or delete the document."
+    ),
+    parameters={
+        "type": "OBJECT",
+        "properties": {
+            "doc_id": {
+                "type": "STRING",
+                "description": "The Google Doc id (from a Drive file listing or a Docs link).",
+            },
+        },
+        "required": ["doc_id"],
+    },
+    func=read_google_doc,
+)
+
+tool_registry.register(
+    name="read_google_sheet",
+    description=(
+        "Read values from a Google Sheet. Strictly read-only: does not edit "
+        "or delete the spreadsheet."
+    ),
+    parameters={
+        "type": "OBJECT",
+        "properties": {
+            "sheet_id": {
+                "type": "STRING",
+                "description": "The Google Sheet id (from a Drive file listing or a Sheets link).",
+            },
+            "range": {
+                "type": "STRING",
+                "description": "Cell range to read, e.g. 'A1:Z50' (default 'A1:Z50', max 50 rows).",
+            },
+        },
+        "required": ["sheet_id"],
+    },
+    func=read_google_sheet,
+)
+
+tool_registry.register(
+    name="read_google_slides",
+    description=(
+        "Read a Google Slides presentation as plain text. Strictly "
+        "read-only: does not edit or delete the presentation."
+    ),
+    parameters={
+        "type": "OBJECT",
+        "properties": {
+            "presentation_id": {
+                "type": "STRING",
+                "description": "The Google Slides presentation id (from a Drive file listing or a Slides link).",
+            },
+        },
+        "required": ["presentation_id"],
+    },
+    func=read_google_slides,
+)
+
+tool_registry.register(
+    name="list_google_contacts",
+    description=(
+        "List the user's Google contacts (name and email). Strictly "
+        "read-only: does not add, edit, or delete contacts."
+    ),
+    parameters={
+        "type": "OBJECT",
+        "properties": {
+            "max_results": {
+                "type": "INTEGER",
+                "description": "Maximum contacts to return (1 to 10, default 10).",
+            },
+        },
+        "required": [],
+    },
+    func=list_google_contacts,
+)
+
+tool_registry.register(
+    name="list_google_tasks",
+    description=(
+        "List tasks from the user's first Google Tasks list. Strictly "
+        "read-only: does not add, edit, or delete tasks."
+    ),
+    parameters={
+        "type": "OBJECT",
+        "properties": {
+            "max_results": {
+                "type": "INTEGER",
+                "description": "Maximum tasks to return (1 to 10, default 10).",
+            },
+        },
+        "required": [],
+    },
+    func=list_google_tasks,
+)
+
+tool_registry.register(
+    name="list_google_forms",
+    description=(
+        "List the user's Google Forms. Strictly read-only: does not edit "
+        "or delete forms."
+    ),
+    parameters={
+        "type": "OBJECT",
+        "properties": {
+            "max_results": {
+                "type": "INTEGER",
+                "description": "Maximum forms to return (1 to 10, default 10).",
+            },
+        },
+        "required": [],
+    },
+    func=list_google_forms,
+)
+
+tool_registry.register(
+    name="get_device_live_status",
+    description=(
+        "Read the live status of the user's paired, approved devices "
+        "(battery, memory, storage, top processes) as last reported by "
+        "their bridge, plus how old the report is. Read-only. Reports "
+        "honestly when a device has not reported yet — never invents numbers."
+    ),
+    parameters={
+        "type": "OBJECT",
+        "properties": {
+            "device_id": {
+                "type": "STRING",
+                "description": "Optional device id; omit to get all approved devices.",
+            },
+            "device_name": {
+                "type": "STRING",
+                "description": "Optional device name (case-insensitive); omit to get all approved devices.",
+            },
+        },
+        "required": [],
+    },
+    func=get_device_live_status,
+)
+
+tool_registry.register(
+    name="send_device_command",
+    description=(
+        "Send an allowlisted command (ping, get_battery_status, "
+        "get_storage_status, get_memory_status, list_files, read_text_file, "
+        "create_note, open_application, capture_screenshot) to one of the "
+        "user's approved devices. The command is only enqueued — the "
+        "bridge picks it up on its next poll. Commands that need approval "
+        "stay pending until the user confirms them in the Companion "
+        "Activity view. Never runs arbitrary shell or Python."
+    ),
+    parameters={
+        "type": "OBJECT",
+        "properties": {
+            "device_id": {
+                "type": "STRING",
+                "description": "Target device id (or device_name instead).",
+            },
+            "device_name": {
+                "type": "STRING",
+                "description": "Target device name, case-insensitive (or device_id instead).",
+            },
+            "command_type": {
+                "type": "STRING",
+                "description": "One of the allowlisted command types.",
+            },
+            "arguments": {
+                "type": "OBJECT",
+                "description": "Command arguments (validated server-side against the allowlist).",
+            },
+        },
+        "required": ["command_type"],
+    },
+    func=send_device_command,
 )
 
 # --- Register Phase 8 Tools (Limited Browser Automation) ---

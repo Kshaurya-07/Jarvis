@@ -435,16 +435,41 @@ class DevicePairExchangeResponse(BaseModel):
     created_at: Optional[str] = None
 
 
+class DeviceLinkRequest(BaseModel):
+    """A signed-in Companion linking THIS browser as a device, using a
+    lock-and-key code generated on another device of the same user."""
+    pairing_code: str = Field(..., min_length=6, max_length=6, description="6-digit code shown on the other device.")
+    name: str = Field(..., min_length=1, max_length=100, description="This device's name, e.g. 'My Laptop'.")
+    device_type: str = Field(..., description="'laptop', 'phone', 'tablet', or 'other'.")
+    platform: Optional[str] = Field(None, max_length=100, description="This browser's platform, e.g. 'Windows'.")
+
+
+class DeviceLinkResponse(BaseModel):
+    """This browser linked as a device. device_secret is shown exactly
+    once — the Companion stores it locally to poll for relayed commands.
+    The device starts 'pending' until approved on the other device."""
+    device_id: str
+    name: str
+    device_type: str
+    status: str = "pending"
+    device_secret: str
+    created_at: Optional[str] = None
+
+
 class DeviceResponse(BaseModel):
     """A paired device (public fields only — never the secret or its hash)."""
     device_id: str
     name: str
     device_type: str
     platform: Optional[str] = None
+    app_version: Optional[str] = None
     status: str
     token_hint: Optional[str] = None
     last_seen_at: Optional[str] = None
     created_at: Optional[str] = None
+    # Piece 4: last bridge-reported live status (None until first report).
+    live_status: Optional[Dict[str, Any]] = None
+    live_updated_at: Optional[str] = None
 
 
 class DeviceCommandCreateRequest(BaseModel):
@@ -517,3 +542,126 @@ class NoteListItem(BaseModel):
     title: str
     content: str = ""
     modified_at: Optional[str] = None
+
+
+# --- Piece 4 Schemas (Connectors catalogue + Google Workspace + live status) ---
+
+class ConnectorCatalogItem(BaseModel):
+    """One Connectors catalogue entry with the caller's live status."""
+    id: str
+    name: str
+    category: str
+    provider: str  # "google" | "device" | "coming_soon"
+    status: str  # "connected" | "available" | "coming_soon"
+    description: str = ""
+    permission: str = ""
+    account_email: Optional[str] = None
+    missing_scopes: List[str] = Field(default_factory=list)
+    connect_url: Optional[str] = None
+
+
+class ConnectorsCatalogResponse(BaseModel):
+    """The full catalogue + counts."""
+    connectors: List[ConnectorCatalogItem] = Field(default_factory=list)
+    counts: Dict[str, int] = Field(default_factory=dict)
+
+
+class DriveFileItem(BaseModel):
+    """One Drive file (read-only listing)."""
+    id: str
+    name: Optional[str] = None
+    mime_type: Optional[str] = None
+    modified_time: Optional[str] = None
+    size_bytes: Optional[int] = None
+
+
+class DriveFilesResponse(BaseModel):
+    """Recently modified Drive files."""
+    count: int
+    files: List[DriveFileItem] = Field(default_factory=list)
+    read_only: bool = True
+
+
+class GoogleDocResponse(BaseModel):
+    """A Google Doc as plain text."""
+    doc_id: str
+    title: Optional[str] = None
+    text: str = ""
+    read_only: bool = True
+
+
+class GoogleSheetResponse(BaseModel):
+    """A Google Sheet's values."""
+    sheet_id: str
+    title: Optional[str] = None
+    range: Optional[str] = None
+    values: List[List[str]] = Field(default_factory=list)
+    read_only: bool = True
+
+
+class GoogleSlidesResponse(BaseModel):
+    """A Google Slides deck as plain text."""
+    presentation_id: str
+    title: Optional[str] = None
+    text: str = ""
+    read_only: bool = True
+
+
+class GoogleContactItem(BaseModel):
+    """One Google contact."""
+    name: Optional[str] = None
+    email: Optional[str] = None
+
+
+class GoogleContactsResponse(BaseModel):
+    """The caller's Google contacts."""
+    count: int
+    contacts: List[GoogleContactItem] = Field(default_factory=list)
+    read_only: bool = True
+
+
+class GoogleTaskItem(BaseModel):
+    """One Google Task."""
+    title: Optional[str] = None
+    due: Optional[str] = None
+    status: Optional[str] = None
+    list: Optional[str] = None
+
+
+class GoogleTasksResponse(BaseModel):
+    """The caller's Google Tasks."""
+    count: int
+    tasks: List[GoogleTaskItem] = Field(default_factory=list)
+    read_only: bool = True
+
+
+class GoogleFormItem(BaseModel):
+    """One Google Form."""
+    id: str
+    name: Optional[str] = None
+    modified_time: Optional[str] = None
+
+
+class GoogleFormsResponse(BaseModel):
+    """The caller's Google Forms."""
+    count: int
+    forms: List[GoogleFormItem] = Field(default_factory=list)
+    read_only: bool = True
+
+
+class DeviceLiveStatusResponse(BaseModel):
+    """One device's live status as last reported by its bridge."""
+    device_id: str
+    name: str
+    status: str
+    last_seen_at: Optional[str] = None
+    live_status: Optional[Dict[str, Any]] = None
+    live_updated_at: Optional[str] = None
+    live_age_seconds: Optional[int] = None
+
+
+class DeviceStatusReportResponse(BaseModel):
+    """Acknowledgement of a bridge live-status report."""
+    status: str = "ok"
+    device_id: str
+    received_at: str

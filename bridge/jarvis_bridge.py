@@ -9,7 +9,7 @@ STDLIB ONLY (urllib, json, argparse, ...). No third-party packages.
 Security properties (mirror the server):
 * Executes ONLY the Phase 1 allowlist, via a fixed dict of handlers.
   No shell, no eval/exec, no free-form strings from the server.
-* ``open_application`` launches only the 5 allowlisted apps, with
+* ``open_application`` launches only the 16 allowlisted apps, with
   ``subprocess.Popen(..., shell=False)`` and no arguments.
 * File paths are sandboxed to the workspace dir (``--workspace``,
   default ``~/JarvisBridge``): ``list_files`` / ``read_text_file``
@@ -19,10 +19,20 @@ Security properties (mirror the server):
   the bridge reports a clear "not available" failure — never a fake
   result.
 
+Live status (bridge-1.1): while polling, the bridge also reports a
+live snapshot of the machine — platform, battery, memory, storage,
+top processes by memory and workspace file count — to
+POST /api/devices/{device_id}/status, once at start and then every
+12th poll cycle (~60s at the 5s interval). A failed status POST never
+breaks the poll loop. ``--status`` sends one snapshot and exits.
+The snapshot contains aggregates only: never command lines, never
+environment variables, never file contents.
+
 Usage:
   python jarvis_bridge.py --pair --code 123456 --name "My Laptop" --type laptop
   python jarvis_bridge.py --poll [--interval 5] [--base-url https://...]
   python jarvis_bridge.py --heartbeat   # one-off last_seen refresh
+  python jarvis_bridge.py --status      # one-off live-status report
 
 Config file: ~/.jarvis_bridge.json (0600) holding device_id,
 device_secret and base_url. The secret is printed exactly once, at pair
@@ -47,6 +57,12 @@ DEFAULT_BASE_URL = "https://jarvis-kumar-shaurya.vercel.app"
 CONFIG_PATH = Path.home() / ".jarvis_bridge.json"
 POLL_INTERVAL_MIN_SECONDS = 5
 MAX_OUTPUT_CHARS = 4000
+BRIDGE_VERSION = "bridge-1.1"
+# Live status is sent once at poll start, then every 12th cycle
+# (~60s at the default 5s interval).
+LIVE_STATUS_INTERVAL_CYCLES = 12
+MAX_LIVE_PROCESSES = 8
+MAX_WORKSPACE_FILE_COUNT = 10000
 
 # The ONLY commands this bridge will ever execute. The server allowlists
 # the same set; anything else is refused here too, so a compromised or
@@ -63,15 +79,69 @@ ALLOWED_COMMANDS = frozenset({
     "capture_screenshot",
 })
 
-# open_application allowlist (same as the server's ALLOWED_APPLICATIONS).
-# Values are executables resolved from PATH; no arguments are ever passed.
-ALLOWED_APPLICATIONS = {
-    "notepad": "notepad.exe" if os.name == "nt" else "gedit",
-    "calculator": "calc.exe" if os.name == "nt" else "gnome-calculator",
-    "paint": "mspaint.exe" if os.name == "nt" else "gimp",
-    "explorer": "explorer.exe" if os.name == "nt" else "xdg-open",
-    "cmd": "cmd.exe" if os.name == "nt" else "x-terminal-emulator",
-}
+# open_application allowlist (same KEYS as the server's ALLOWED_APPLICATIONS).
+# Values are per-OS executables resolved from PATH; no arguments are ever
+# passed. macOS entries are absolute .app bundle binaries, launched with
+# plain Popen (no shell, no `open -a`). A key with no entry for this OS is
+# absent from the dict, so the bridge reports it honestly as unavailable
+# instead of launching something unexpected.
+def _build_app_allowlist() -> dict:
+    if os.name == "nt":
+        return {
+            "notepad": "notepad.exe",
+            "calculator": "calc.exe",
+            "paint": "mspaint.exe",
+            "explorer": "explorer.exe",
+            "cmd": "cmd.exe",
+            "chrome": "chrome.exe",
+            "edge": "msedge.exe",
+            "firefox": "firefox.exe",
+            "code": "code.exe",
+            "word": "WINWORD.EXE",
+            "excel": "EXCEL.EXE",
+            "powerpoint": "POWERPNT.EXE",
+            "slack": "slack.exe",
+            "spotify": "spotify.exe",
+            "zoom": "Zoom.exe",
+            "vlc": "vlc.exe",
+        }
+    if sys.platform == "darwin":
+        return {
+            "chrome": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "edge": "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "firefox": "/Applications/Firefox.app/Contents/MacOS/firefox",
+            "code": "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+            "word": "/Applications/Microsoft Word.app/Contents/MacOS/Microsoft Word",
+            "excel": "/Applications/Microsoft Excel.app/Contents/MacOS/Microsoft Excel",
+            "powerpoint": "/Applications/Microsoft PowerPoint.app/Contents/MacOS/Microsoft PowerPoint",
+            "slack": "/Applications/Slack.app/Contents/MacOS/Slack",
+            "spotify": "/Applications/Spotify.app/Contents/MacOS/Spotify",
+            "zoom": "/Applications/zoom.us.app/Contents/MacOS/zoom.us",
+            "vlc": "/Applications/VLC.app/Contents/MacOS/VLC",
+        }
+    # Linux. libreoffice with no args opens the start center — acceptable
+    # for word/excel/powerpoint, which have no separate Linux binaries.
+    return {
+        "notepad": "gedit",
+        "calculator": "gnome-calculator",
+        "paint": "gimp",
+        "explorer": "xdg-open",
+        "cmd": "x-terminal-emulator",
+        "chrome": "google-chrome",
+        "edge": "microsoft-edge",
+        "firefox": "firefox",
+        "code": "code",
+        "word": "libreoffice",
+        "excel": "libreoffice",
+        "powerpoint": "libreoffice",
+        "slack": "slack",
+        "spotify": "spotify",
+        "zoom": "zoom",
+        "vlc": "vlc",
+    }
+
+
+ALLOWED_APPLICATIONS = _build_app_allowlist()
 
 # Commands that only run after the user approved them in the Companion.
 # The server never delivers an unapproved one, but the bridge records the
@@ -170,6 +240,151 @@ def do_heartbeat(base_url: str, device_id: str, secret: str) -> None:
     resp = _request("POST", base_url, "/api/devices/heartbeat",
                     device_id=device_id, secret=secret)
     _log(f"Heartbeat ok (last_seen_at={resp.get('last_seen_at')}).")
+
+
+# ---------------------------------------------------------------------------
+# Live status — aggregates only, never raises
+# ---------------------------------------------------------------------------
+
+def collect_live_status(workspace: Path) -> dict:
+    """Collect a live snapshot of this machine for the Companion.
+
+    Shape matches the server's live_status object: platform, battery,
+    memory, storage, top processes by memory, workspace file count,
+    bridge_version and reported_at. Missing optional deps (psutil) or
+    unreadable values are reported as null — never a fake number, never
+    an exception. Never includes command lines, environment variables,
+    or file contents.
+    """
+    status = {
+        "platform": platform.platform(),
+        "battery_percent": None,
+        "power_plugged": None,
+        "memory_percent": None,
+        "memory_total_bytes": None,
+        "memory_available_bytes": None,
+        "storage_total_bytes": None,
+        "storage_free_bytes": None,
+        "processes": [],
+        "workspace_files": None,
+        "bridge_version": BRIDGE_VERSION,
+        "reported_at": _utcnow(),
+    }
+    psutil = _optional_dep("psutil")
+    if psutil is not None:
+        try:
+            battery = psutil.sensors_battery()
+            if battery is not None:
+                status["battery_percent"] = battery.percent
+                status["power_plugged"] = bool(battery.power_plugged)
+        except Exception:
+            pass
+        try:
+            mem = psutil.virtual_memory()
+            status["memory_percent"] = mem.percent
+            status["memory_total_bytes"] = int(mem.total)
+            status["memory_available_bytes"] = int(mem.available)
+        except Exception:
+            pass
+        try:
+            mem_total = status["memory_total_bytes"]
+            procs = []
+            for proc in psutil.process_iter(["name"]):
+                try:
+                    name = proc.info.get("name")
+                    if not name:
+                        continue
+                    if mem_total:
+                        # rss / total is exact on first call; memory_percent()
+                        # returns 0.0 until a baseline exists, so prefer rss.
+                        pct = proc.memory_info().rss / mem_total * 100.0
+                    else:
+                        pct = proc.memory_percent()
+                    procs.append({"name": str(name),
+                                  "memory_percent": round(float(pct), 1)})
+                except Exception:
+                    continue
+            procs.sort(key=lambda p: p["memory_percent"], reverse=True)
+            status["processes"] = procs[:MAX_LIVE_PROCESSES]
+        except Exception:
+            pass
+    try:
+        usage = shutil.disk_usage(workspace.anchor or os.sep)
+        status["storage_total_bytes"] = int(usage.total)
+        status["storage_free_bytes"] = int(usage.free)
+    except Exception:
+        pass
+    try:
+        count = 0
+        if workspace.is_dir():
+            for _entry in workspace.iterdir():
+                count += 1
+                if count >= MAX_WORKSPACE_FILE_COUNT:
+                    break
+        status["workspace_files"] = count
+    except Exception:
+        pass
+    return status
+
+
+def _post_live_status(base_url: str, device_id: str, secret: str,
+                      workspace: Path) -> bool:
+    """Send one live-status snapshot. Returns True on success; never
+    raises — a failed POST is logged and the caller carries on."""
+    try:
+        status = collect_live_status(workspace)
+    except Exception as exc:  # collect_live_status should not raise, but be safe
+        _log(f"Live status collection failed: {exc}")
+        return False
+    try:
+        _request("POST", base_url, f"/api/devices/{device_id}/status",
+                 device_id=device_id, secret=secret, body=status)
+        _log("Live status sent.")
+        return True
+    except RuntimeError as exc:
+        _log(f"Live status POST failed (continuing): {exc}")
+        return False
+
+
+def _format_live_status(status: dict) -> str:
+    """Short human summary of a live-status snapshot for --status."""
+    def _gb(n):
+        return f"{n / (1024 ** 3):.1f} GB" if isinstance(n, (int, float)) else "n/a"
+
+    lines = [f"Live status ({status.get('bridge_version', 'unknown version')}):",
+             f"  Platform: {status.get('platform', 'unknown')}"]
+    if status.get("battery_percent") is not None:
+        plugged = status.get("power_plugged")
+        lines.append("  Battery: {}%{}".format(
+            status["battery_percent"],
+            " (plugged in)" if plugged is True else
+            " (on battery)" if plugged is False else ""))
+    else:
+        lines.append("  Battery: not available (psutil is not installed on this laptop)")
+    if status.get("memory_percent") is not None:
+        lines.append("  Memory: {}% used ({} free of {})".format(
+            status["memory_percent"],
+            _gb(status.get("memory_available_bytes")),
+            _gb(status.get("memory_total_bytes"))))
+    else:
+        lines.append("  Memory: not available (psutil is not installed on this laptop)")
+    if status.get("storage_free_bytes") is not None:
+        lines.append("  Storage: {} free of {}".format(
+            _gb(status["storage_free_bytes"]), _gb(status["storage_total_bytes"])))
+    else:
+        lines.append("  Storage: not available")
+    lines.append("  Running apps: {}".format(len(status.get("processes") or [])))
+    lines.append("  Workspace files: {}".format(
+        status.get("workspace_files") if status.get("workspace_files") is not None else "not available"))
+    return "\n".join(lines)
+
+
+def do_status(base_url: str, device_id: str, secret: str, workspace: Path) -> None:
+    """One-off live-status report: collect, POST once, print a summary."""
+    status = collect_live_status(workspace)
+    _request("POST", base_url, f"/api/devices/{device_id}/status",
+             device_id=device_id, secret=secret, body=status)
+    print(_format_live_status(status))
 
 
 # ---------------------------------------------------------------------------
@@ -297,7 +512,13 @@ def do_poll(base_url: str, device_id: str, secret: str,
     workspace.mkdir(parents=True, exist_ok=True)
     _log(f"Bridge polling {base_url} every {interval}s (workspace: {workspace}). "
          "Press Ctrl+C to stop.")
+    cycle = 0
     while True:
+        # Live status: once at start, then every 12th cycle (~60s at the
+        # 5s interval). A failed POST never breaks the loop.
+        if cycle % LIVE_STATUS_INTERVAL_CYCLES == 0:
+            _post_live_status(base_url, device_id, secret, workspace)
+        cycle += 1
         try:
             resp = _request("GET", base_url, "/api/devices/commands/pending",
                             device_id=device_id, secret=secret)
@@ -340,9 +561,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--type", default="laptop", choices=["laptop", "phone", "tablet", "other"],
                         help="Device type (with --pair).")
     parser.add_argument("--platform", default="", help="Platform string (with --pair).")
-    parser.add_argument("--app-version", default="bridge-1.0", help="Bridge version (with --pair).")
+    parser.add_argument("--app-version", default=BRIDGE_VERSION, help="Bridge version (with --pair).")
     parser.add_argument("--poll", action="store_true", help="Run the poll loop.")
     parser.add_argument("--heartbeat", action="store_true", help="Send one heartbeat and exit.")
+    parser.add_argument("--status", action="store_true", help="Send one live-status report and exit.")
     parser.add_argument("--interval", type=int, default=5, help="Poll interval in seconds (min 5).")
     args = parser.parse_args(argv)
 
@@ -369,6 +591,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.heartbeat:
         do_heartbeat(base_url, device_id, secret)
+        return 0
+    if args.status:
+        try:
+            do_status(base_url, device_id, secret, workspace)
+        except RuntimeError as exc:
+            print(f"Live status failed: {exc}", file=sys.stderr)
+            return 1
         return 0
     # Default action is the poll loop.
     try:

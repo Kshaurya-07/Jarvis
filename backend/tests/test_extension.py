@@ -170,7 +170,7 @@ def test_rule_no_quiz_click_or_submit_tool_exists():
         for forbidden in forbidden_terms:
             assert forbidden not in name, f"Forbidden automated quiz tool detected: {name}"
 
-    # Only approved Phase 1-8 tools are registered
+    # Only approved Phase 1-8 + Piece 4 tools are registered
     approved_tools = {
         "list_files",
         "read_text_file",
@@ -198,5 +198,15 @@ def test_rule_no_quiz_click_or_submit_tool_exists():
         "browser_navigate",
         "browser_read_page",
         "browser_fill_field",
+        # Piece 4: read-only Google Workspace + device tools (cloud-safe).
+        "list_drive_files",
+        "read_google_doc",
+        "read_google_sheet",
+        "read_google_slides",
+        "list_google_contacts",
+        "list_google_tasks",
+        "list_google_forms",
+        "get_device_live_status",
+        "send_device_command",
     }
     assert set(tool_names) == approved_tools

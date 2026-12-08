@@ -226,13 +226,20 @@ def test_mobile_sidebar_views_content(client):
     assert 'id="reminders-list"' in html
     assert 'id="notes-fallback-btn"' in html
 
-    # Connectors catalog: Gmail + Calendar available, one nameless
-    # "Coming soon" card, no invented service names.
+    # Connectors catalog (Piece 4): dynamic catalogue driven by
+    # GET /api/connectors/catalog — search + category chips + sections
+    # rendered from the API, never hardcoded service names in the HTML.
+    assert 'id="connectors-catalog"' in html
+    assert 'id="connectors-search-input"' in html
+    assert 'id="connectors-category-chips"' in html
+    assert 'id="connectors-catalog-list"' in html
+    assert 'id="connectors-machines-summary"' in html
+    assert 'id="connectors-machines-open-btn"' in html
+    # Fallback: the previous static Gmail + Calendar cards, shown only if
+    # the catalogue can't load. Same copy, same buttons.
     assert 'id="connector-gmail-state"' in html
     assert 'id="connector-calendar-state"' in html
-    assert "More connectors" in html
-    assert "Coming soon" in html
-    assert "Gmail and Calendar are the only connectors available right now." in html
+    assert "More connectors are coming." in html
     assert "Gmail and Calendar share one Google connection" in html
 
     # Activity: pending confirmations on top, then the audit list.
@@ -244,6 +251,70 @@ def test_mobile_sidebar_views_content(client):
     assert "Ask Jarvis about this" in html
     # Footer input bar is Chat-only (hidden on other views by showView).
     assert 'id="app-footer"' in html
+
+
+def test_mobile_link_panel_lock_and_key(client):
+    """Verify the Link a device panel (lock-and-key, supersedes the old
+    bridge step-by-step panel): one device generates a code, the other
+    enters it — no terminal, no downloads, no copy buttons. The bridge is
+    only an advanced <details> note."""
+    res = client.get("/mobile/")
+    assert res.status_code == 200
+    html = res.text
+
+    # Lock-and-key: generate on this device, enter from the other one.
+    assert "Link a device" in html
+    assert 'id="pair-device-btn"' in html
+    assert 'id="pairing-code-display"' in html
+    assert 'id="pairing-code-value"' in html
+    assert 'id="pairing-code-expiry"' in html
+    assert 'id="link-code-input"' in html
+    assert 'id="link-device-name-input"' in html
+    assert 'id="link-device-btn"' in html
+    assert 'id="linked-device-banner"' in html
+    assert 'id="unlink-device-btn"' in html
+    assert "Generate a code" in html
+    assert "Enter a code" in html
+    # The 123456 placeholder must not appear anywhere in the served panel.
+    assert "123456" not in html
+    # No step-by-step bridge instructions, no copy buttons, no download
+    # link as the main flow — the bridge is an advanced note only.
+    assert 'class="pair-steps"' not in html
+    assert 'id="pairing-code-copy-btn"' not in html
+    assert 'id="pair-command-text"' not in html
+    assert 'id="pair-command-copy-btn"' not in html
+    assert 'id="poll-command-text"' not in html
+    assert 'id="poll-command-copy-btn"' not in html
+    assert 'id="pairing-code-regenerate-btn"' not in html
+    assert "Download jarvis_bridge.py" not in html
+    assert "python jarvis_bridge.py --poll" not in html
+    assert "Advanced: full laptop control (bridge)" in html
+    assert "bridge/README.md" in html
+
+    js_res = client.get("/mobile/app.js")
+    assert js_res.status_code == 200
+    js = js_res.text
+    # Lock-and-key flow: link endpoint, local linked identity, receiver
+    # poller that answers ping only. The old copy-button helpers are gone.
+    assert "linkThisDevice" in js
+    assert "/api/devices/link" in js
+    assert "loadLinkedDevice" in js
+    assert "jarvis_linked_device" in js
+    assert "pollLinkedCommands" in js
+    assert "companion-web-1.0" in js
+    assert "pairCommandFor" not in js
+    assert "copyTextWithFeedback" not in js
+    assert "currentPairingCode" not in js
+    assert "unlinkThisBrowser" in js
+
+    css_res = client.get("/mobile/style.css")
+    assert css_res.status_code == 200
+    css = css_res.text
+    assert ".link-method" in css
+    assert ".bridge-advanced" in css
+    assert ".pair-steps" not in css
+    assert ".cmd-row" not in css
+    assert ".copy-btn" not in css
 
 
 def test_mobile_js_sidebar_routing_and_views(client):
@@ -297,7 +368,9 @@ def test_mobile_css_modern_tokens(client):
 
 def test_mobile_wizard_three_steps(client):
     """Verify the onboarding wizard: steps 1-2 necessary (no skip),
-    step 3 Connectors skippable — with Shaurya's exact notes verbatim."""
+    step 3 Connectors skippable — with professional English notes, and
+    forced sequential popups (step 1 -> verify -> step 2 forced ->
+    complete -> step 3). The old informal notes are gone."""
     res = client.get("/mobile/")
     assert res.status_code == 200
     html = res.text
@@ -309,9 +382,13 @@ def test_mobile_wizard_three_steps(client):
     assert 'id="wizard-step-done"' not in html
     assert "You're good to start" not in html
 
-    # Shaurya's exact notes, verbatim (do not rephrase).
-    assert html.count("its necessary to run Jarvis") == 2  # steps 1 and 2
-    assert "for better experience add as much connectors you can" in html
+    # Professional English notes (exact wording, all three steps).
+    assert "Signing in with Google is necessary to run Jarvis." in html
+    assert "Adding your Gemini API key is necessary to run Jarvis." in html
+    assert "For a better experience, connect as many apps as you can." in html
+    # The old informal notes must not appear anywhere.
+    assert "its necessary to run Jarvis" not in html
+    assert "for better experience add as much connectors you can" not in html
 
     # Only one "Skip for now" in the whole wizard — the step-3 one.
     # Steps 1-2 have no skip link/button at all.
@@ -329,12 +406,18 @@ def test_mobile_wizard_three_steps(client):
     assert "jarvis_setup_dismissed" not in js
     assert "completeConnectorsStep" in js
     assert "wizard-step-3" in js
+    # Forced sequential popups: the wizard re-evaluates after a
+    # back-forward-cache restore and on tab visibility, so a pending step
+    # force-appears; step 2's popup is driven by updateWizard() alone.
+    assert '"pageshow"' in js
+    assert '"visibilitychange"' in js
+    assert "updateWizard();" in js
 
 
 def test_mobile_devices_view(client):
-    """Verify the Devices view (Universal Phase 1): pair a device, device
-    list, command composer, pending confirmations, recent commands —
-    plus the Settings 'Your devices' summary row."""
+    """Verify the Devices view (Universal Phase 1): link a device
+    (lock-and-key), device list, command composer, pending confirmations,
+    recent commands — plus the Settings 'Your devices' summary row."""
     res = client.get("/mobile/")
     assert res.status_code == 200
     html = res.text
@@ -346,12 +429,15 @@ def test_mobile_devices_view(client):
     assert "Devices" in html
     assert '<span class="eyebrow-num">07</span>' in html
 
-    # Pair a device: button + code display + bridge instructions.
+    # Link a device (lock-and-key): generate a code + enter a code from
+    # the other device; the bridge is an advanced note only.
     assert 'id="pair-device-btn"' in html
     assert 'id="pairing-code-display"' in html
     assert 'id="pairing-code-value"' in html
-    assert 'id="pairing-code-regenerate-btn"' in html
-    assert "jarvis_bridge.py" in html
+    assert 'id="link-code-input"' in html
+    assert 'id="link-device-btn"' in html
+    assert 'id="pairing-code-regenerate-btn"' not in html
+    assert "bridge/README.md" in html
 
     # Device list, command composer, confirmations, recent commands.
     assert 'id="devices-status"' in html

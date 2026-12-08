@@ -33,6 +33,61 @@ ALLOWED_APPLICATIONS: Dict[str, Dict[str, str]] = {
         "executable": "cmd.exe",
         "description": "Windows Command Prompt (opens interactive window only)",
     },
+    "chrome": {
+        "display_name": "Google Chrome",
+        "executable": "chrome.exe",
+        "description": "Google Chrome web browser",
+    },
+    "edge": {
+        "display_name": "Microsoft Edge",
+        "executable": "msedge.exe",
+        "description": "Microsoft Edge web browser",
+    },
+    "firefox": {
+        "display_name": "Firefox",
+        "executable": "firefox.exe",
+        "description": "Mozilla Firefox web browser",
+    },
+    "code": {
+        "display_name": "Visual Studio Code",
+        "executable": "code.exe",
+        "description": "Visual Studio Code editor",
+    },
+    "word": {
+        "display_name": "Microsoft Word",
+        "executable": "WINWORD.EXE",
+        "description": "Microsoft Word word processor",
+    },
+    "excel": {
+        "display_name": "Microsoft Excel",
+        "executable": "EXCEL.EXE",
+        "description": "Microsoft Excel spreadsheet",
+    },
+    "powerpoint": {
+        "display_name": "Microsoft PowerPoint",
+        "executable": "POWERPNT.EXE",
+        "description": "Microsoft PowerPoint presentations",
+    },
+    "slack": {
+        "display_name": "Slack",
+        "executable": "slack.exe",
+        "description": "Slack messaging app",
+    },
+    "spotify": {
+        "display_name": "Spotify",
+        "executable": "spotify.exe",
+        "description": "Spotify music app",
+    },
+    "zoom": {
+        "display_name": "Zoom",
+        "executable": "Zoom.exe",
+        "description": "Zoom video meetings app",
+    },
+    "vlc": {
+        "display_name": "VLC media player",
+        "executable": "vlc.exe",
+        "description": "VLC media player",
+    },
 }
 
 

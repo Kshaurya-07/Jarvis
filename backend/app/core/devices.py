@@ -26,7 +26,7 @@ import hashlib
 import hmac
 import secrets
 from dataclasses import dataclass
-from typing import Any, Dict, FrozenSet, Optional
+from typing import Any, Dict, FrozenSet, List, Optional
 
 from fastapi import HTTPException, Request, status
 
@@ -164,6 +164,79 @@ def validate_device_command_args(command_type: str, arguments: Any) -> Dict[str,
 def requires_confirmation_for(command_type: str) -> bool:
     """Server-side confirmation gate for a command type."""
     return command_type in REQUIRES_CONFIRMATION
+
+
+# --- Live status (Piece 4) ------------------------------------------------
+# The bridge POSTs a live-status snapshot for its device. The server
+# sanitizes it hard: only the contract keys survive, numbers are coerced
+# into range, processes are capped at 10, and any client-supplied
+# ``reported_at`` is dropped — the server stamps its own timestamp.
+
+LIVE_STATUS_MAX_JSON_BYTES = 4096
+LIVE_STATUS_MAX_PROCESSES = 10
+
+
+def sanitize_live_status(payload: Any) -> Dict[str, Any]:
+    """Sanitize a bridge-reported live-status object.
+
+    Allows only the contract keys, coerces numbers into range, caps
+    processes at 10, drops everything else. Raises ValueError on a
+    non-object payload. ``reported_at`` is deliberately NOT accepted
+    here — the route stamps it server-side.
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("Live status must be a JSON object.")
+    out: Dict[str, Any] = {}
+
+    def _num(value: Any, lo: Optional[float] = None,
+             hi: Optional[float] = None) -> Optional[float]:
+        try:
+            n = float(value)
+        except (TypeError, ValueError):
+            return None
+        if n != n:  # NaN
+            return None
+        if lo is not None:
+            n = max(lo, n)
+        if hi is not None:
+            n = min(hi, n)
+        return n
+
+    def _int_bytes(value: Any) -> Optional[int]:
+        n = _num(value, lo=0)
+        return int(n) if n is not None else None
+
+    if isinstance(payload.get("platform"), str) and payload["platform"].strip():
+        out["platform"] = payload["platform"].strip()[:100]
+    out["battery_percent"] = _num(payload.get("battery_percent"), 0, 100)
+    out["power_plugged"] = payload.get("power_plugged") if isinstance(
+        payload.get("power_plugged"), bool) else None
+    out["memory_percent"] = _num(payload.get("memory_percent"), 0, 100)
+    out["memory_total_bytes"] = _int_bytes(payload.get("memory_total_bytes"))
+    out["memory_available_bytes"] = _int_bytes(payload.get("memory_available_bytes"))
+    out["storage_total_bytes"] = _int_bytes(payload.get("storage_total_bytes"))
+    out["storage_free_bytes"] = _int_bytes(payload.get("storage_free_bytes"))
+    processes: List[Dict[str, Any]] = []
+    raw_processes = payload.get("processes")
+    if isinstance(raw_processes, list):
+        for proc in raw_processes[:LIVE_STATUS_MAX_PROCESSES]:
+            if not isinstance(proc, dict):
+                continue
+            name = proc.get("name")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            processes.append({
+                "name": name.strip()[:100],
+                "memory_percent": _num(proc.get("memory_percent"), 0, 100),
+            })
+    out["processes"] = processes
+    workspace_files = _num(payload.get("workspace_files"), 0)
+    out["workspace_files"] = int(workspace_files) if workspace_files is not None else None
+    if isinstance(payload.get("bridge_version"), str) and payload["bridge_version"].strip():
+        out["bridge_version"] = payload["bridge_version"].strip()[:50]
+    else:
+        out["bridge_version"] = None
+    return out
 
 
 # --- Bridge auth -----------------------------------------------------------

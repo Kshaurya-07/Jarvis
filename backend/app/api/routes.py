@@ -1,3 +1,5 @@
+import datetime
+import json
 import sys
 import time
 from typing import Any, Dict, List, Optional
@@ -54,6 +56,8 @@ from app.api.schemas import (
     DevicePairingCodeResponse,
     DevicePairExchangeRequest,
     DevicePairExchangeResponse,
+    DeviceLinkRequest,
+    DeviceLinkResponse,
     DeviceResponse,
     DeviceCommandCreateRequest,
     DeviceCommandResponse,
@@ -64,6 +68,17 @@ from app.api.schemas import (
     PendingDeviceCommandsResponse,
     DeviceHeartbeatResponse,
     NoteListItem,
+    ConnectorCatalogItem,
+    ConnectorsCatalogResponse,
+    DriveFilesResponse,
+    GoogleDocResponse,
+    GoogleSheetResponse,
+    GoogleSlidesResponse,
+    GoogleContactsResponse,
+    GoogleTasksResponse,
+    GoogleFormsResponse,
+    DeviceLiveStatusResponse,
+    DeviceStatusReportResponse,
 )
 from app.core.byok import (
     ByokError,
@@ -98,8 +113,10 @@ from app.core.devices import (
     hash_pairing_code,
     requires_confirmation_for,
     require_device,
+    sanitize_live_status,
     token_hint_for_secret,
     validate_device_command_args,
+    LIVE_STATUS_MAX_JSON_BYTES,
 )
 from app.core.remote_auth import remote_session_manager
 from app.core.browser_automation import (
@@ -124,6 +141,16 @@ from app.tools.memory_tools import detect_sensitive_data
 from app.tools.briefing_tools import build_daily_briefing
 from app.tools.gmail_tools import list_gmail_messages, summarize_gmail_messages
 from app.tools.calendar_tools import list_calendar_events, summarize_calendar_events
+from app.core.connectors_catalog import build_catalog, catalog_counts
+from app.tools.google_workspace_tools import (
+    list_drive_files,
+    list_google_contacts,
+    list_google_forms,
+    list_google_tasks,
+    read_google_doc,
+    read_google_sheet,
+    read_google_slides,
+)
 
 def extract_token_from_request(request: Request) -> Optional[str]:
     """Extract session token from Authorization: Bearer <token> or X-Session-Token header."""
@@ -1231,6 +1258,139 @@ async def summarize_calendar_endpoint(req: CalendarSummarizeRequest, user: UserI
     )
 
 
+# --- Piece 4: Connectors catalogue + Google Workspace (read-only) ---
+# The catalogue lists every app from the connectors wishlist with the
+# caller's live Google status; Workspace endpoints mirror the Gmail /
+# Calendar endpoints (400 when the account is not connected or the
+# scope was not granted, 500 otherwise). All read-only.
+
+@router.get("/connectors/catalog", response_model=ConnectorsCatalogResponse, tags=["Connectors"])
+async def get_connectors_catalog(user: UserIdentity = Depends(require_user)) -> ConnectorsCatalogResponse:
+    """The full connectors catalogue with the caller's live Google status.
+
+    A Google connector is "connected" only when the caller's stored
+    scopes cover it, "available" when the account is connected without
+    those scopes (reconnect to enable) or not connected at all. The
+    ``machines`` entry is always "available" (provider "device"). Anything
+    not built yet is honestly "coming_soon".
+    """
+    items = build_catalog(user)
+    return ConnectorsCatalogResponse(
+        connectors=[ConnectorCatalogItem(**item) for item in items],
+        counts=catalog_counts(items),
+    )
+
+
+def _workspace_http_error(res) -> None:
+    """Raise the Gmail-style error for a failed Workspace tool result:
+    400 when not connected / scope not granted, else 500."""
+    err = (res.error or "").lower()
+    status_code = (
+        status.HTTP_400_BAD_REQUEST
+        if ("not connected" in err or "reconnect" in err)
+        else status.HTTP_500_INTERNAL_SERVER_ERROR
+    )
+    raise HTTPException(status_code=status_code, detail=res.error)
+
+
+@router.get("/drive/files", response_model=DriveFilesResponse, tags=["Google Workspace"])
+async def list_drive_files_endpoint(
+    max_results: int = Query(10, ge=1, le=10, description="Max files to retrieve."),
+    user: UserIdentity = Depends(require_user),
+) -> DriveFilesResponse:
+    """List recently modified Google Drive files. Strictly read-only."""
+    res = list_drive_files(max_results=max_results, user=user)
+    if not res.success:
+        _workspace_http_error(res)
+    output = res.output
+    return DriveFilesResponse(count=output["count"], files=output["files"], read_only=True)
+
+
+@router.get("/docs/{doc_id}", response_model=GoogleDocResponse, tags=["Google Workspace"])
+async def read_google_doc_endpoint(
+    doc_id: str,
+    user: UserIdentity = Depends(require_user),
+) -> GoogleDocResponse:
+    """Read a Google Doc as plain text. Strictly read-only."""
+    res = read_google_doc(doc_id=doc_id.strip(), user=user)
+    if not res.success:
+        _workspace_http_error(res)
+    output = res.output
+    return GoogleDocResponse(doc_id=output["doc_id"], title=output.get("title"),
+                             text=output.get("text", ""), read_only=True)
+
+
+@router.get("/sheets/{sheet_id}", response_model=GoogleSheetResponse, tags=["Google Workspace"])
+async def read_google_sheet_endpoint(
+    sheet_id: str,
+    range: str = Query("A1:Z50", max_length=50, description="Cell range to read."),
+    user: UserIdentity = Depends(require_user),
+) -> GoogleSheetResponse:
+    """Read values from a Google Sheet. Strictly read-only."""
+    res = read_google_sheet(sheet_id=sheet_id.strip(), range_=range, user=user)
+    if not res.success:
+        _workspace_http_error(res)
+    output = res.output
+    return GoogleSheetResponse(sheet_id=output["sheet_id"], title=output.get("title"),
+                               range=output.get("range"), values=output.get("values", []),
+                               read_only=True)
+
+
+@router.get("/slides/{presentation_id}", response_model=GoogleSlidesResponse, tags=["Google Workspace"])
+async def read_google_slides_endpoint(
+    presentation_id: str,
+    user: UserIdentity = Depends(require_user),
+) -> GoogleSlidesResponse:
+    """Read a Google Slides deck as plain text. Strictly read-only."""
+    res = read_google_slides(presentation_id=presentation_id.strip(), user=user)
+    if not res.success:
+        _workspace_http_error(res)
+    output = res.output
+    return GoogleSlidesResponse(presentation_id=output["presentation_id"],
+                                title=output.get("title"), text=output.get("text", ""),
+                                read_only=True)
+
+
+@router.get("/contacts", response_model=GoogleContactsResponse, tags=["Google Workspace"])
+async def list_google_contacts_endpoint(
+    max_results: int = Query(10, ge=1, le=10, description="Max contacts to retrieve."),
+    user: UserIdentity = Depends(require_user),
+) -> GoogleContactsResponse:
+    """List the caller's Google contacts. Strictly read-only."""
+    res = list_google_contacts(max_results=max_results, user=user)
+    if not res.success:
+        _workspace_http_error(res)
+    output = res.output
+    return GoogleContactsResponse(count=output["count"], contacts=output["contacts"],
+                                  read_only=True)
+
+
+@router.get("/tasks", response_model=GoogleTasksResponse, tags=["Google Workspace"])
+async def list_google_tasks_endpoint(
+    max_results: int = Query(10, ge=1, le=10, description="Max tasks to retrieve."),
+    user: UserIdentity = Depends(require_user),
+) -> GoogleTasksResponse:
+    """List tasks from the caller's first Google Tasks list. Strictly read-only."""
+    res = list_google_tasks(max_results=max_results, user=user)
+    if not res.success:
+        _workspace_http_error(res)
+    output = res.output
+    return GoogleTasksResponse(count=output["count"], tasks=output["tasks"], read_only=True)
+
+
+@router.get("/forms", response_model=GoogleFormsResponse, tags=["Google Workspace"])
+async def list_google_forms_endpoint(
+    max_results: int = Query(10, ge=1, le=10, description="Max forms to retrieve."),
+    user: UserIdentity = Depends(require_user),
+) -> GoogleFormsResponse:
+    """List the caller's Google Forms. Strictly read-only."""
+    res = list_google_forms(max_results=max_results, user=user)
+    if not res.success:
+        _workspace_http_error(res)
+    output = res.output
+    return GoogleFormsResponse(count=output["count"], forms=output["forms"], read_only=True)
+
+
 # --- Phase 8: Limited Browser Automation Endpoints ---
 
 @router.get("/browser/approved-domains", response_model=ApprovedDomainsResponse, tags=["Browser Automation"])
@@ -1456,10 +1616,13 @@ def _device_public(row: Dict[str, Any]) -> DeviceResponse:
         name=row["name"],
         device_type=row["device_type"],
         platform=row.get("platform"),
+        app_version=row.get("app_version"),
         status=row["status"],
         token_hint=row.get("token_hint"),
         last_seen_at=row.get("last_seen_at"),
         created_at=row.get("created_at"),
+        live_status=row.get("last_status"),
+        live_updated_at=row.get("last_updated_at"),
     )
 
 
@@ -1556,6 +1719,67 @@ async def exchange_device_pairing_code(
     )
 
 
+@router.post("/devices/link", response_model=DeviceLinkResponse,
+             status_code=status.HTTP_201_CREATED, tags=["Devices"])
+async def link_companion_device(
+    req: DeviceLinkRequest,
+    request: Request,
+    user: UserIdentity = Depends(require_user),
+) -> DeviceLinkResponse:
+    """Lock-and-key: a signed-in Companion links THIS browser as a device
+    using a one-time code generated on another device of the SAME user
+    (POST /api/devices/pairing-code). The code is single-use and short
+    lived; it is consumed here, so a code from another user's device can
+    never link (the code's owner must match the caller), and a guessed
+    code is rate-limited like the bridge exchange. The device starts
+    'pending' until the user approves it — on the device that generated
+    the code — so a mistyped code cannot link silently. The device
+    secret is returned exactly once; the Companion stores it locally to
+    poll for relayed commands. app_version is set server-side to
+    'companion-web-1.0' so linked browsers are distinguishable from
+    bridge machines."""
+    device_pairing_rate_limiter.check_request(request)
+    if req.device_type not in DEVICE_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid device_type '{req.device_type}'. Allowed: {', '.join(sorted(DEVICE_TYPES))}.",
+        )
+    name = req.name.strip()
+    if not name:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Device name is required.")
+    store = get_user_store()
+    user_ns = store.consume_pairing_code(req.pairing_code)
+    if not user_ns or user_ns != user.namespace:
+        device_pairing_rate_limiter.record_failure(request)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid, expired, or already used code. Please generate a fresh code on your other device.",
+        )
+    if len(store.list_devices(user)) >= settings.DEVICE_MAX_PER_USER:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Device limit reached ({settings.DEVICE_MAX_PER_USER} devices per user).",
+        )
+    secret = generate_device_secret()
+    try:
+        row = store.register_device(
+            user, name, req.device_type,
+            (req.platform.strip() if req.platform else None),
+            "companion-web-1.0",
+            hash_device_secret(secret), token_hint_for_secret(secret),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    return DeviceLinkResponse(
+        device_id=str(row["id"]),
+        name=row["name"],
+        device_type=row["device_type"],
+        status=row["status"],
+        device_secret=secret,
+        created_at=row.get("created_at"),
+    )
+
+
 @router.get("/devices", response_model=List[DeviceResponse], tags=["Devices"])
 async def list_devices_endpoint(user: UserIdentity = Depends(require_user)) -> List[DeviceResponse]:
     """The caller's paired devices (public fields only)."""
@@ -1594,6 +1818,78 @@ async def device_heartbeat_endpoint(
     """Bridge heartbeat: refreshes last_seen_at. No approval needed."""
     row = get_user_store().touch_device_last_seen(device.user_ns, device.device_id)
     return DeviceHeartbeatResponse(last_seen_at=row.get("last_seen_at") if row else None)
+
+
+@router.post("/devices/{device_id}/status", response_model=DeviceStatusReportResponse, tags=["Devices"])
+async def report_device_status_endpoint(
+    device_id: str,
+    body: Dict[str, Any],
+    device: DeviceIdentity = Depends(require_device),
+) -> DeviceStatusReportResponse:
+    """Bridge live-status report: store a sanitized snapshot for this device.
+
+    The path device must be the authenticated bridge's own device (403
+    otherwise). The body is capped at ~4KB; only the contract keys survive
+    sanitization and ``reported_at`` is stamped server-side (any client
+    timestamp is ignored). Also touches last_seen.
+    """
+    if str(device.device_id) != device_id.strip():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A device can only report status for itself.",
+        )
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Live status must be a JSON object.")
+    if len(json.dumps(body).encode("utf-8")) > LIVE_STATUS_MAX_JSON_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Live status is too large (max {LIVE_STATUS_MAX_JSON_BYTES} bytes).",
+        )
+    try:
+        clean = sanitize_live_status(body)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    clean["reported_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    store = get_user_store()
+    row = store.update_device_status(device.user_ns, device.device_id, clean)
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found.")
+    store.touch_device_last_seen(device.user_ns, device.device_id)
+    return DeviceStatusReportResponse(status="ok", device_id=device.device_id,
+                                      received_at=clean["reported_at"])
+
+
+@router.get("/devices/{device_id}/status", response_model=DeviceLiveStatusResponse, tags=["Devices"])
+async def get_device_status_endpoint(
+    device_id: str,
+    user: UserIdentity = Depends(require_user),
+) -> DeviceLiveStatusResponse:
+    """One of the caller's devices with its last reported live status.
+    Another user's device is 404, never 403. ``live_status`` is null
+    until the bridge reports once."""
+    row = get_user_store().get_device(user, device_id.strip())
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found.")
+    updated_at = row.get("last_updated_at")
+    age = None
+    if updated_at:
+        try:
+            dt = datetime.datetime.fromisoformat(str(updated_at))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=datetime.timezone.utc)
+            age = max(0, int((datetime.datetime.now(datetime.timezone.utc) - dt).total_seconds()))
+        except ValueError:
+            age = None
+    return DeviceLiveStatusResponse(
+        device_id=str(row["id"]),
+        name=row["name"],
+        status=row["status"],
+        last_seen_at=row.get("last_seen_at"),
+        live_status=row.get("last_status"),
+        live_updated_at=updated_at,
+        live_age_seconds=age,
+    )
 
 
 @router.post("/commands", response_model=DeviceCommandResponse,

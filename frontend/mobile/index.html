@@ -242,38 +242,53 @@
               </div>
               <p id="connectors-status" class="key-status">Checking…</p>
 
-              <h3 class="view-group-title">Available</h3>
-              <div class="connector-card card">
+              <!-- Machines summary (filled from GET /api/devices; hidden if
+                   the devices list can't load — never fake numbers). -->
+              <div id="connectors-machines-summary" class="card" style="display:none;">
                 <div class="connector-head">
-                  <h4>Gmail</h4>
-                  <span id="connector-gmail-badge" class="badge badge-amber">Requires permission</span>
+                  <h4>Machines</h4>
+                  <span id="connectors-machines-count" class="badge badge-blue"></span>
                 </div>
-                <p class="settings-subtext">Read your Gmail messages — senders, subjects and message text — only when you ask Jarvis to check or summarize mail. Jarvis never sends, deletes or archives mail.</p>
-                <p id="connector-gmail-state" class="key-status">Not connected</p>
-                <button id="connector-gmail-connect-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; cursor:pointer;">Connect Gmail</button>
-                <button id="connector-gmail-disconnect-btn" class="btn-secondary" style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer; display:none;">Disconnect Gmail</button>
+                <p id="connectors-machines-text" class="settings-subtext"></p>
+                <button id="connectors-machines-open-btn" class="btn-secondary" style="width:100%; padding:0.5rem; cursor:pointer;">Open Devices</button>
               </div>
 
-              <div class="connector-card card">
-                <div class="connector-head">
-                  <h4>Google Calendar</h4>
-                  <span id="connector-calendar-badge" class="badge badge-amber">Requires permission</span>
+              <!-- Catalogue (filled from GET /api/connectors/catalog). -->
+              <div id="connectors-catalog" style="display:none;">
+                <div class="library-toolbar" style="margin-top:0.75rem;">
+                  <input id="connectors-search-input" class="settings-input" type="search" placeholder="Search connectors…" autocomplete="off" aria-label="Search connectors">
                 </div>
-                <p class="settings-subtext">Read your Google Calendar events — titles, times and locations — only when you ask Jarvis about your schedule. Jarvis never creates, edits or deletes events.</p>
-                <p id="connector-calendar-state" class="key-status">Not connected</p>
-                <button id="connector-calendar-connect-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; cursor:pointer;">Connect Calendar</button>
-                <button id="connector-calendar-disconnect-btn" class="btn-secondary" style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer; display:none;">Disconnect Calendar</button>
+                <div id="connectors-category-chips" class="chips-row" role="group" aria-label="Filter by category"></div>
+                <div id="connectors-catalog-list"></div>
               </div>
 
-              <p class="settings-subtext" style="margin-top:0.75rem;">Gmail and Calendar share one Google connection — connecting one connects both, and disconnecting one disconnects both. Connecting opens Google's own sign-in page; Jarvis stores the access encrypted on the server, under your account only. More connectors are coming.</p>
-
-              <h3 class="view-group-title">More connectors</h3>
-              <div class="connector-card card connector-disabled">
-                <div class="connector-head">
-                  <h4>More connectors</h4>
-                  <span class="badge badge-grey">Coming soon</span>
+              <!-- Fallback: the previous static Gmail + Calendar cards, shown
+                   only if the catalogue can't load. Same copy, same buttons. -->
+              <div id="connectors-fallback" style="display:none;">
+                <h3 class="view-group-title">Available</h3>
+                <div class="connector-card card">
+                  <div class="connector-head">
+                    <h4>Gmail</h4>
+                    <span id="connector-gmail-badge" class="badge badge-amber">Requires permission</span>
+                  </div>
+                  <p class="settings-subtext">Read your Gmail messages — senders, subjects and message text — only when you ask Jarvis to check or summarize mail. Jarvis never sends, deletes or archives mail.</p>
+                  <p id="connector-gmail-state" class="key-status">Not connected</p>
+                  <button id="connector-gmail-connect-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; cursor:pointer;">Connect Gmail</button>
+                  <button id="connector-gmail-disconnect-btn" class="btn-secondary" style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer; display:none;">Disconnect Gmail</button>
                 </div>
-                <p class="settings-subtext">Gmail and Calendar are the only connectors available right now. More connectors are coming — they'll appear here when they're ready. Nothing else is connected.</p>
+
+                <div class="connector-card card">
+                  <div class="connector-head">
+                    <h4>Google Calendar</h4>
+                    <span id="connector-calendar-badge" class="badge badge-amber">Requires permission</span>
+                  </div>
+                  <p class="settings-subtext">Read your Google Calendar events — titles, times and locations — only when you ask Jarvis about your schedule. Jarvis never creates, edits or deletes events.</p>
+                  <p id="connector-calendar-state" class="key-status">Not connected</p>
+                  <button id="connector-calendar-connect-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; cursor:pointer;">Connect Calendar</button>
+                  <button id="connector-calendar-disconnect-btn" class="btn-secondary" style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer; display:none;">Disconnect Calendar</button>
+                </div>
+
+                <p class="settings-subtext" style="margin-top:0.75rem;">Gmail and Calendar share one Google connection — connecting one connects both, and disconnecting one disconnects both. Connecting opens Google's own sign-in page; Jarvis stores the access encrypted on the server, under your account only. More connectors are coming.</p>
               </div>
             </div>
           </section>
@@ -308,27 +323,47 @@
               <div class="view-header">
                 <p class="eyebrow"><span class="eyebrow-num">06</span> &nbsp;·&nbsp; Devices</p>
                 <h2 class="view-title">Devices</h2>
-                <p class="view-sub">Your laptop and other machines, paired to this account. Approve each device before it can receive commands — nothing runs on a machine without your say-so.</p>
+                <p class="view-sub">Your laptop and other machines, linked to this account. Approve each device before it can receive commands — nothing runs on a machine without your say-so.</p>
                 <button class="btn-ghost ask-about-btn" data-cmd="What devices are paired?">Ask Jarvis about this</button>
               </div>
               <p id="devices-status" class="key-status">Checking…</p>
 
-              <h3 class="view-group-title">Pair a device</h3>
+              <h3 class="view-group-title">Link a device</h3>
               <div class="card">
                 <div class="connector-head">
-                  <h4>Pair a device</h4>
+                  <h4>Link a device</h4>
                   <span class="badge badge-amber">Requires approval</span>
                 </div>
-                <p class="settings-subtext">Generate a one-time 6-digit code, then run the laptop bridge with it. The bridge exchanges the code for its own device secret — your Google sign-in is never used by the bridge. A new code invalidates the old one.</p>
-                <button id="pair-device-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; cursor:pointer;">Pair a device</button>
-                <div id="pairing-code-display" style="display:none; margin-top:0.75rem; padding:0.75rem; background:#000000; border:1px solid var(--border); border-radius:6px; text-align:center;">
-                  <span style="font-size:0.8rem; color:var(--text-muted);">Pairing code — share it only with your own laptop:</span>
-                  <div id="pairing-code-value" class="pairing-code-value">------</div>
-                  <small id="pairing-code-expiry" style="color:var(--text-muted); font-size:0.75rem;">Valid for 5 minutes</small>
-                  <p class="settings-subtext" style="text-align:left; margin-top:0.5rem;">On your laptop, run the bridge from the Jarvis repo (<code>bridge/jarvis_bridge.py</code>): <code>python jarvis_bridge.py --pair --code 123456 --name "My Laptop" --type laptop</code>, then <code>python jarvis_bridge.py --poll</code>. Come back here and approve the device below.</p>
-                  <button id="pairing-code-regenerate-btn" class="btn-secondary" style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer;">Generate a new code</button>
+                <p class="settings-subtext">Sign in with the same Google account on your laptop and your phone. One device generates a code, the other enters it — no terminal, no downloads. The link needs your approval before anything can run on a device.</p>
+                <div id="linked-device-banner" style="display:none; margin-top:0.75rem; padding:0.75rem; background:#000000; border:1px solid var(--border); border-radius:6px;">
+                  <p class="key-status" id="linked-device-text" style="margin:0;"></p>
+                  <button id="unlink-device-btn" class="btn-secondary" type="button" style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer;">Unlink this browser</button>
                 </div>
-                <p id="pairing-code-status" class="key-status"></p>
+                <div class="link-method">
+                  <h5>1 · Generate a code — on this device</h5>
+                  <p class="settings-subtext">Show this code on your other device. It works once and expires in 5 minutes.</p>
+                  <button id="pair-device-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; cursor:pointer;">Generate a code</button>
+                  <div id="pairing-code-display" style="display:none; margin-top:0.75rem; padding:0.75rem; background:#000000; border:1px solid var(--border); border-radius:6px; text-align:center;">
+                    <span style="font-size:0.8rem; color:var(--text-muted);">Your code — enter it on your other device:</span>
+                    <div id="pairing-code-value" class="pairing-code-value">------</div>
+                    <small id="pairing-code-expiry" style="color:var(--text-muted); font-size:0.75rem;">Valid for 5 minutes</small>
+                  </div>
+                  <p id="pairing-code-status" class="key-status"></p>
+                </div>
+                <div class="link-method">
+                  <h5>2 · Enter a code — from your other device</h5>
+                  <p class="settings-subtext">Type the 6-digit code shown on your other device to link this browser to it.</p>
+                  <label for="link-code-input" style="display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;">Code from your other device</label>
+                  <input id="link-code-input" class="settings-input" type="text" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="6-digit code" style="width:100%; padding:0.5rem; background:#000000; border:1px solid var(--border); border-radius:6px; color:#fff; font-size:1.1rem; letter-spacing:2px; font-weight:bold;">
+                  <label for="link-device-name-input" style="display:block; font-size:0.8rem; font-weight:600; margin:0.5rem 0 0.25rem;">Name this device</label>
+                  <input id="link-device-name-input" class="settings-input" type="text" autocomplete="off" maxlength="100" placeholder="My Laptop" style="width:100%; padding:0.5rem; background:#000000; border:1px solid var(--border); border-radius:6px; color:#fff;">
+                  <button id="link-device-btn" class="btn-primary" style="width:100%; margin-top:0.5rem; padding:0.6rem; border:none; cursor:pointer;">Link this device</button>
+                  <p id="link-device-status" class="key-status"></p>
+                </div>
+                <details class="bridge-advanced">
+                  <summary>Advanced: full laptop control (bridge)</summary>
+                  <p class="settings-subtext">For full control of a laptop — open apps, read files — run the bridge from the Jarvis repo (see bridge/README.md). It uses the same one-time code above, and it also needs your approval here before it can run anything.</p>
+                </details>
               </div>
 
               <h3 class="view-group-title">Your devices</h3>
@@ -396,7 +431,7 @@
 
               <section class="settings-section">
                 <h3>Your devices</h3>
-                <p class="settings-subtext">Laptops and machines paired to this account. Approve each one before it can receive commands.</p>
+                <p class="settings-subtext">Laptops and machines linked to this account. Approve each one before it can receive commands.</p>
                 <p id="settings-devices-summary" class="key-status">Checking…</p>
                 <button id="settings-devices-open-btn" class="btn-secondary" style="width:100%; padding:0.5rem; cursor:pointer;">Open Devices</button>
               </section>
@@ -592,7 +627,7 @@
         <div id="wizard-step-1" class="wizard-step">
           <h2 id="wizard-title">Sign in with Google</h2>
           <p>One account, every device. Your chats, notes and reminders follow you — nothing lives on this device alone.</p>
-          <p class="wizard-note">its necessary to run Jarvis</p>
+          <p class="wizard-note">Signing in with Google is necessary to run Jarvis.</p>
           <button id="wizard-signin-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; cursor:pointer;">Sign in with Google</button>
         </div>
         <div id="wizard-step-2" class="wizard-step" style="display: none;">
@@ -603,7 +638,7 @@
             <li>Copy the key (it starts with <code>AIza</code> or <code>AQ.</code>).</li>
             <li>Paste it below and tap <strong>Save key</strong>.</li>
           </ol>
-          <p class="wizard-note">its necessary to run Jarvis</p>
+          <p class="wizard-note">Adding your Gemini API key is necessary to run Jarvis.</p>
           <input type="password" id="wizard-key-input" class="settings-input" placeholder="AIza… or AQ.…" autocomplete="off" spellcheck="false">
           <button id="wizard-save-key-btn" class="btn-primary" style="width:100%; margin-top:0.75rem; padding:0.6rem; border:none; cursor:pointer;">Save key</button>
           <p id="wizard-key-message" class="key-status"></p>
@@ -611,7 +646,7 @@
         <div id="wizard-step-3" class="wizard-step" style="display: none;">
           <h2>Connect your apps</h2>
           <p>Connect the apps Jarvis can use for you. Gmail and Calendar are ready now — each connection is yours to approve, and you can disconnect anytime.</p>
-          <p class="wizard-note">for better experience add as much connectors you can</p>
+          <p class="wizard-note">For a better experience, connect as many apps as you can.</p>
           <button id="wizard-connectors-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; cursor:pointer;">Browse connectors</button>
           <button id="wizard-skip-connectors-btn" class="wizard-skip">Skip for now</button>
         </div>

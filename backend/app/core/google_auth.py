@@ -5,7 +5,7 @@ import os
 import secrets
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlencode
 import httpx
 
@@ -514,6 +514,19 @@ class GoogleAuthManager:
         payload = self._load_payload_for(user)
         return bool(payload and (payload.get("refresh_token") or payload.get("access_token")))
 
+    def has_scopes(self, user: Optional[UserIdentity] = None,
+                   required_scopes: Optional[List[str]] = None) -> bool:
+        """True when the user's stored Google token payload grants every
+        required scope. A missing/empty payload (or no scopes recorded)
+        is False — the user must (re-)connect to grant them."""
+        payload = self._load_payload_for(user)
+        if not payload:
+            return False
+        granted = payload.get("scopes") or []
+        if isinstance(granted, str):
+            granted = [granted]
+        return all(s in granted for s in (required_scopes or []))
+
     def get_credentials(self, user: Optional[UserIdentity] = None) -> Credentials:
         """
         Retrieve valid Google OAuth Credentials, automatically refreshing if expired.
@@ -635,3 +648,15 @@ class GoogleAuthManager:
 
 # Global singleton manager
 google_auth_manager = GoogleAuthManager()
+
+
+def has_scopes(user: Optional[UserIdentity] = None,
+               required_scopes: Optional[List[str]] = None) -> bool:
+    """Module-level scope check (delegates to the manager singleton).
+
+    True when the user's stored Google token payload grants every
+    required scope; False when not connected or scopes are missing
+    (e.g. connected before the Workspace scopes were added — the user
+    must re-connect once to grant them).
+    """
+    return google_auth_manager.has_scopes(user=user, required_scopes=required_scopes)
