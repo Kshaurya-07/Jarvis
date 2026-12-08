@@ -14,19 +14,44 @@ document.addEventListener("DOMContentLoaded", () => {
   const sendBtn = document.getElementById("send-btn");
   const voiceBtn = document.getElementById("voice-btn");
   const quickChips = document.querySelectorAll(".chip");
+  const appFooter = document.getElementById("app-footer");
 
-  // Drawers & Settings
-  const navActionsBtn = document.getElementById("nav-actions-btn");
-  const closeActionsBtn = document.getElementById("close-actions-btn");
-  const refreshActionsBtn = document.getElementById("refresh-actions-btn");
-  const actionsDrawer = document.getElementById("actions-drawer");
-  const actionsList = document.getElementById("actions-list");
-
-  const navSettingsBtn = document.getElementById("nav-settings-btn");
-  const closeSettingsBtn = document.getElementById("close-settings-btn");
-  const settingsDrawer = document.getElementById("settings-drawer");
+  // Sidebar & views (SPA routing)
+  const sidebar = document.getElementById("sidebar");
+  const menuBtn = document.getElementById("menu-btn");
+  const sidebarBackBtn = document.getElementById("sidebar-back-btn");
+  const sidebarAccountEmail = document.getElementById("sidebar-account-email");
   const drawerBackdrop = document.getElementById("drawer-backdrop");
+  const sidebarItems = document.querySelectorAll(".sidebar-item");
+  const views = document.querySelectorAll(".view");
+  const VIEWS = ["chat", "ideas", "library", "connectors", "activity", "settings"];
+  let currentView = "chat";
 
+  // Activity view
+  const refreshActionsBtn = document.getElementById("refresh-actions-btn");
+  const actionsList = document.getElementById("actions-list");
+  const pendingConfirmationsList = document.getElementById("pending-confirmations-list");
+
+  // Ideas view
+  const ideasList = document.getElementById("ideas-list");
+  const ideasStatusEl = document.getElementById("ideas-status");
+
+  // Library view
+  const libraryTabs = document.querySelectorAll(".tab");
+  const notesSearchInput = document.getElementById("notes-search-input");
+  const notesSearchBtn = document.getElementById("notes-search-btn");
+  const notesSearchWrap = document.getElementById("notes-search-wrap");
+  const libraryFilesBtn = document.getElementById("library-files-btn");
+  const notesStatusEl = document.getElementById("notes-status");
+  const notesListEl = document.getElementById("notes-list");
+  const notesFallbackEl = document.getElementById("notes-fallback");
+  const notesFallbackBtn = document.getElementById("notes-fallback-btn");
+  const memoriesStatusEl = document.getElementById("memories-status");
+  const memoriesListEl = document.getElementById("memories-list");
+  const remindersStatusEl = document.getElementById("reminders-status");
+  const remindersListEl = document.getElementById("reminders-list");
+  let libraryTab = "notes";
+  let libraryLoaded = { notes: false, memories: false, reminders: false };
 
   const optInHistoryToggle = document.getElementById("opt-in-history-toggle");
   const clearHistoryBtn = document.getElementById("clear-history-btn");
@@ -208,6 +233,11 @@ document.addEventListener("DOMContentLoaded", () => {
       if (accountSignedOut) accountSignedOut.style.display = meState.authenticated ? "none" : "block";
       if (accountSignedIn) accountSignedIn.style.display = meState.authenticated ? "block" : "none";
       if (accountEmailEl && meState.email) accountEmailEl.textContent = meState.email;
+      if (sidebarAccountEmail) {
+        sidebarAccountEmail.textContent = meState.authenticated
+          ? (meState.email || "Signed in")
+          : "Not signed in";
+      }
       if (keyStatusEl) {
         keyStatusEl.innerHTML = meState.has_key
           ? "Saved — key ending <strong>" + escapeHtml(meState.key_hint || "") + "</strong>. It is encrypted and never shown again."
@@ -249,6 +279,7 @@ document.addEventListener("DOMContentLoaded", () => {
     logoutBtn.addEventListener("click", async () => {
       try { await apiFetch("/api/auth/logout", { method: "POST" }); } catch (_) {}
       historyLoaded = false;
+      libraryLoaded = { notes: false, memories: false, reminders: false };
       refreshMe();
       checkHealth();
     });
@@ -347,6 +378,7 @@ document.addEventListener("DOMContentLoaded", () => {
     wizardVisible = false;
     if (wizardOverlay) wizardOverlay.style.display = "none";
     syncSignInPrompts();
+    showView("chat");
     if (commandInput) commandInput.focus();
   });
   if (wizardSaveKeyBtn) wizardSaveKeyBtn.addEventListener("click", async function () {
@@ -406,7 +438,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // --- Connectors: Gmail + Google Calendar (Settings) ---
+  // --- Connectors: Gmail + Google Calendar (Connectors view) ---
   // One Google connection serves both connectors (same read-only scopes).
   // GET /api/auth/google/url -> Google's own sign-in page; Google redirects
   // back to /api/auth/google/callback, which sends the browser to
@@ -415,6 +447,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const connectorsStatusEl = document.getElementById("connectors-status");
   const connectorGmailStateEl = document.getElementById("connector-gmail-state");
   const connectorCalendarStateEl = document.getElementById("connector-calendar-state");
+  const connectorGmailBadgeEl = document.getElementById("connector-gmail-badge");
+  const connectorCalendarBadgeEl = document.getElementById("connector-calendar-badge");
   const connectorGmailConnectBtn = document.getElementById("connector-gmail-connect-btn");
   const connectorGmailDisconnectBtn = document.getElementById("connector-gmail-disconnect-btn");
   const connectorCalendarConnectBtn = document.getElementById("connector-calendar-connect-btn");
@@ -424,12 +458,20 @@ document.addEventListener("DOMContentLoaded", () => {
     if (connectorsStatusEl) connectorsStatusEl.textContent = msg || "";
   }
 
+  function setConnectorBadge(el, connected) {
+    if (!el) return;
+    el.textContent = connected ? "Available" : "Requires permission";
+    el.className = "badge " + (connected ? "badge-blue" : "badge-amber");
+  }
+
   function setConnectorState(connected, accountEmail) {
     const label = connected
       ? "Connected as " + (accountEmail || "your Google account") + "."
       : "Not connected";
     if (connectorGmailStateEl) connectorGmailStateEl.textContent = label;
     if (connectorCalendarStateEl) connectorCalendarStateEl.textContent = label;
+    setConnectorBadge(connectorGmailBadgeEl, connected);
+    setConnectorBadge(connectorCalendarBadgeEl, connected);
     const showConnect = !connected;
     [connectorGmailConnectBtn, connectorCalendarConnectBtn].forEach((b) => {
       if (b) b.style.display = showConnect ? "block" : "none";
@@ -683,8 +725,6 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   if (dataBackupsRefreshBtn) dataBackupsRefreshBtn.addEventListener("click", loadDataBackups);
-  // Refresh the list each time Settings is opened, so it never goes stale.
-  if (navSettingsBtn) navSettingsBtn.addEventListener("click", loadDataBackups);
 
   // Delete: the button stays disabled until the exact confirmation text is
   // typed, then a second confirm() stands between the tap and the request.
@@ -842,7 +882,7 @@ document.addEventListener("DOMContentLoaded", () => {
         pairedStatusContainer.style.display = "block";
 
         appendMessage("assistant", "**Secure Tailscale Pairing Active:** Connected to laptop backend. Session token held in volatile memory.");
-        closeAllDrawers();
+        closeSidebar();
         checkHealth();
       } catch (err) {
         alert("Pairing failed: " + err.message);
@@ -1012,6 +1052,20 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  // Send a real chat command from any view (idea cards, library rows,
+  // "Ask Jarvis about this" buttons): switch to Chat and send it.
+  function askJarvis(cmd) {
+    showView("chat");
+    const text = (cmd || "").trim();
+    if (!text) {
+      if (commandInput) commandInput.focus();
+      return;
+    }
+    commandInput.value = text;
+    commandInput.style.height = "auto";
+    handleSendCommand();
+  }
+
   function setOperationActive(active) {
     if (active) {
       activeOpBar.style.display = "flex";
@@ -1083,7 +1137,18 @@ document.addEventListener("DOMContentLoaded", () => {
     return div.innerHTML;
   }
 
-  // --- Confirmation Workflow Integration ---
+  function formatDateTime(iso) {
+    if (!iso) return "";
+    try {
+      return new Date(iso).toLocaleString([], {
+        month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+      });
+    } catch (_) {
+      return String(iso);
+    }
+  }
+
+  // --- Confirmation Workflow Integration (Chat) ---
   async function checkForPendingConfirmations() {
     try {
       const resp = await apiFetch("/api/confirm/pending");
@@ -1232,17 +1297,15 @@ document.addEventListener("DOMContentLoaded", () => {
     window.speechSynthesis.speak(utterance);
   }
 
-  // --- Motion engine: pointer glow + ring, magnetic buttons, 3D tilt,
-  // per-pixel scroll (progress bar + wordmark). Same patterns as
-  // frontend/landing/landing.js. Fine pointers only; native cursor stays
-  // visible; touch and reduced-motion users get none of it.
+  // --- Motion engine: per-pixel scroll (progress bar + wordmark) and
+  // ambient-orb pointer parallax. Same patterns as
+  // frontend/landing/landing.js. Fine pointers only; touch and
+  // reduced-motion users get none of it. (Cursor glow/ring, magnetic
+  // buttons and 3D message tilt were removed in the modern redesign.)
   (function initMotion() {
     const motionOK = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const finePointer = window.matchMedia("(pointer: fine)").matches;
-    if (!motionOK || !finePointer) return;
-    document.body.classList.add("has-fine-pointer");
-    const glowEl = document.getElementById("cursor-glow");
-    const ringEl = document.getElementById("cursor-ring");
+    if (!motionOK) return;
     const orbEls = Array.prototype.slice.call(document.querySelectorAll("#ambient-3d .orb i")).map(function (el) {
       const host = el.parentElement;
       return { el: el, depth: parseFloat((host && host.getAttribute("data-depth")) || "20") };
@@ -1250,13 +1313,9 @@ document.addEventListener("DOMContentLoaded", () => {
     const wordmarkEl = document.getElementById("chat-wordmark");
     const progressFill = document.getElementById("scroll-progress-fill");
     let gxT = -200, gyT = -200, gx = -200, gy = -200;
-    let rxT = -200, ryT = -200, rx = -200, ry = -200;
     let ticking = false;
     function applyFrame() {
       gx += (gxT - gx) * 0.2; gy += (gyT - gy) * 0.2;
-      rx += (rxT - rx) * 0.35; ry += (ryT - ry) * 0.35;
-      if (glowEl) glowEl.style.transform = "translate3d(" + gx.toFixed(1) + "px," + gy.toFixed(1) + "px,0)";
-      if (ringEl) ringEl.style.transform = "translate3d(" + rx.toFixed(1) + "px," + ry.toFixed(1) + "px,0)";
       // Ambient orbs drift with the pointer at different depths (parallax).
       // The CSS drift animation lives on the outer .orb; this moves the
       // inner circle, so the two transforms never fight.
@@ -1268,49 +1327,19 @@ document.addEventListener("DOMContentLoaded", () => {
         });
       }
       ticking = false;
-      if (Math.abs(gxT - gx) > 0.5 || Math.abs(gyT - gy) > 0.5 || Math.abs(rxT - rx) > 0.5 || Math.abs(ryT - ry) > 0.5) {
+      if (Math.abs(gxT - gx) > 0.5 || Math.abs(gyT - gy) > 0.5) {
         requestTick();
       }
     }
     function requestTick() {
       if (!ticking) { ticking = true; requestAnimationFrame(applyFrame); }
     }
-    document.addEventListener("pointermove", function (ev) {
-      gxT = ev.clientX; gyT = ev.clientY; rxT = ev.clientX; ryT = ev.clientY;
-      requestTick();
-    }, { passive: true });
-    document.addEventListener("pointerover", function (ev) {
-      if (!ringEl) return;
-      const t = ev.target && ev.target.closest ? ev.target.closest("a, button, input, textarea, .chip") : null;
-      ringEl.classList.toggle("is-hover", !!t);
-    });
-    // Magnetic send / voice buttons drift a few px toward the pointer.
-    [sendBtn, voiceBtn].forEach(function (btn) {
-      if (!btn) return;
-      btn.addEventListener("pointermove", function (ev) {
-        const r = btn.getBoundingClientRect();
-        const dx = (ev.clientX - (r.left + r.width / 2)) / r.width;
-        const dy = (ev.clientY - (r.top + r.height / 2)) / r.height;
-        btn.style.transform = "translate(" + (dx * 6).toFixed(1) + "px, " + (dy * 6).toFixed(1) + "px)";
-      });
-      btn.addEventListener("pointerleave", function () { btn.style.transform = ""; });
-    });
-    // 3D tilt on message cards (delegated — messages are added dynamically).
-    chatStream.addEventListener("pointermove", function (ev) {
-      const card = ev.target && ev.target.closest ? ev.target.closest(".message") : null;
-      if (!card) return;
-      const r = card.getBoundingClientRect();
-      const trx = -((ev.clientY - r.top) / r.height - 0.5) * 6;
-      const try_ = ((ev.clientX - r.left) / r.width - 0.5) * 6;
-      card.style.setProperty("--rx", trx.toFixed(2) + "deg");
-      card.style.setProperty("--ry", try_.toFixed(2) + "deg");
-      card.classList.add("is-tilting");
-    });
-    chatStream.addEventListener("pointerleave", function (ev) {
-      const card = ev.target && ev.target.closest ? ev.target.closest(".message") : null;
-      if (!card) return;
-      card.classList.remove("is-tilting");
-    }, true);
+    if (finePointer) {
+      document.addEventListener("pointermove", function (ev) {
+        gxT = ev.clientX; gyT = ev.clientY;
+        requestTick();
+      }, { passive: true });
+    }
     // Per-pixel scroll: progress bar + wordmark drift/fade as you scroll.
     // Throttled through requestAnimationFrame (same pattern as the
     // pointermove path) — the unthrottled version wrote transform/opacity
@@ -1332,34 +1361,484 @@ document.addEventListener("DOMContentLoaded", () => {
     }, { passive: true });
   })();
 
-  // --- Drawers Management (Actions & Settings) ---
-  function openDrawer(drawer) {
-    drawer.classList.add("open");
-    drawer.setAttribute("aria-hidden", "false");
-    drawerBackdrop.style.display = "block";
+  // --- Sidebar & SPA routing ---
+  function isMobileLayout() {
+    return window.matchMedia("(max-width: 1023px)").matches;
   }
 
-  function closeAllDrawers() {
-    actionsDrawer.classList.remove("open");
-    actionsDrawer.setAttribute("aria-hidden", "true");
-    settingsDrawer.classList.remove("open");
-    settingsDrawer.setAttribute("aria-hidden", "true");
-    drawerBackdrop.style.display = "none";
+  function openSidebar() {
+    document.body.classList.add("sidebar-open");
+    if (drawerBackdrop) drawerBackdrop.style.display = "block";
   }
 
-  navActionsBtn.addEventListener("click", () => {
-    openDrawer(actionsDrawer);
+  function closeSidebar() {
+    document.body.classList.remove("sidebar-open");
+    if (drawerBackdrop) drawerBackdrop.style.display = "none";
+  }
+
+  if (menuBtn) menuBtn.addEventListener("click", openSidebar);
+  if (sidebarBackBtn) {
+    sidebarBackBtn.addEventListener("click", () => {
+      if (isMobileLayout()) {
+        closeSidebar();
+      } else {
+        // Desktop: collapse to an icon rail (and back).
+        document.body.classList.toggle("sidebar-collapsed");
+      }
+    });
+  }
+  if (drawerBackdrop) drawerBackdrop.addEventListener("click", closeSidebar);
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") closeSidebar();
+  });
+
+  function showView(name, opts) {
+    opts = opts || {};
+    if (!VIEWS.includes(name)) name = "chat";
+    currentView = name;
+    views.forEach((v) => {
+      v.classList.toggle("active", v.dataset.view === name);
+    });
+    sidebarItems.forEach((item) => {
+      const active = item.dataset.view === name;
+      item.classList.toggle("active", active);
+      if (active) item.setAttribute("aria-current", "page");
+      else item.removeAttribute("aria-current");
+    });
+    // The footer input bar lives on Chat only.
+    if (appFooter) appFooter.style.display = name === "chat" ? "flex" : "none";
+    if (opts.updateHash !== false) {
+      try {
+        const hash = "#" + name;
+        if (window.location.hash !== hash) {
+          window.history.pushState(null, "", hash);
+        }
+      } catch (_) {}
+    }
+    closeSidebar();
+    // Lazy-load each view's data when it is first shown.
+    if (name === "ideas") loadIdeas();
+    if (name === "library") loadLibraryTab(libraryTab);
+    if (name === "connectors") loadConnectorsStatus();
+    if (name === "activity") loadActivity();
+    if (name === "settings") loadDataBackups();
+    if (name === "chat") chatStream.scrollTop = chatStream.scrollHeight;
+  }
+
+  sidebarItems.forEach((item) => {
+    item.addEventListener("click", () => showView(item.dataset.view));
+  });
+
+  window.addEventListener("hashchange", () => {
+    const hash = (window.location.hash || "").replace(/^#/, "");
+    if (VIEWS.includes(hash) && hash !== currentView) {
+      showView(hash, { updateHash: false });
+    }
+  });
+
+  // "Ask Jarvis about this" buttons on non-chat views: switch to Chat with
+  // a prefilled real command (empty data-cmd just focuses the input).
+  document.querySelectorAll(".ask-about-btn").forEach((btn) => {
+    btn.addEventListener("click", () => askJarvis(btn.dataset.cmd || ""));
+  });
+
+  // --- Ideas view: prompt launcher from real loaded data only ---
+  function renderIdeaCard(card) {
+    const btn = document.createElement("button");
+    btn.className = "idea-card";
+    btn.type = "button";
+    btn.innerHTML =
+      "<h3>" + escapeHtml(card.title) + "</h3>" +
+      "<p>" + escapeHtml(card.desc) + "</p>" +
+      '<span class="idea-cta">Ask Jarvis →</span>';
+    btn.addEventListener("click", () => askJarvis(card.cmd));
+    return btn;
+  }
+
+  async function loadIdeas() {
+    if (!ideasList) return;
+    if (!meState.authenticated) {
+      if (ideasStatusEl) ideasStatusEl.textContent = "";
+      ideasList.innerHTML = '<div class="empty-state">Sign in to see suggestions based on your reminders and notes.</div>';
+      return;
+    }
+    if (ideasStatusEl) ideasStatusEl.textContent = "Loading suggestions…";
+    ideasList.innerHTML = "";
+    const cards = [];
+    // Daily briefing: a real feature launcher (chat command, not data).
+    cards.push({
+      title: "Daily briefing",
+      desc: "A summary of your reminders, notes and tasks for today.",
+      cmd: "Give me my daily briefing.",
+    });
+    // Today's reminders (GET /api/reminders).
+    try {
+      const resp = await apiFetch("/api/reminders", { cache: "no-store" });
+      if (resp.ok) {
+        const items = await resp.json();
+        const upcoming = (Array.isArray(items) ? items : []).filter((r) => !r.completed);
+        if (upcoming.length > 0) {
+          cards.push({
+            title: upcoming.length + (upcoming.length === 1 ? " upcoming reminder" : " upcoming reminders"),
+            desc: "See what's due and when.",
+            cmd: "List my upcoming reminders.",
+          });
+        }
+      }
+    } catch (_) {}
+    // Recent notes count (GET /api/notes?limit=50).
+    try {
+      const resp = await apiFetch("/api/notes?limit=50", { cache: "no-store" });
+      if (resp.ok) {
+        const data = await resp.json();
+        const arr = Array.isArray(data) ? data : data.notes;
+        if (Array.isArray(arr) && arr.length > 0) {
+          cards.push({
+            title: "Summarize your latest note",
+            desc: arr.length + (arr.length === 1 ? " note" : " notes") + " saved.",
+            cmd: "Show my most recent note and summarize it.",
+          });
+        }
+      }
+    } catch (_) {}
+    // Memories count (GET /api/memories).
+    try {
+      const resp = await apiFetch("/api/memories", { cache: "no-store" });
+      if (resp.ok) {
+        const items = await resp.json();
+        if (Array.isArray(items) && items.length > 0) {
+          cards.push({
+            title: "What Jarvis remembers",
+            desc: items.length + (items.length === 1 ? " memory" : " memories") + " saved.",
+            cmd: "What do you remember about me?",
+          });
+        }
+      }
+    } catch (_) {}
+    // Gmail / Calendar prompt cards, only when actually connected.
+    try {
+      const resp = await apiFetch("/api/auth/google/status", { cache: "no-store" });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data.connected) {
+          cards.push({
+            title: "Summarize today's Gmail",
+            desc: "Catch up on your inbox.",
+            cmd: "Summarize today's Gmail.",
+          });
+          cards.push({
+            title: "What's on my calendar today?",
+            desc: "Today's events at a glance.",
+            cmd: "What's on my calendar today?",
+          });
+        }
+      }
+    } catch (_) {}
+    if (ideasStatusEl) ideasStatusEl.textContent = "";
+    cards.forEach((c) => ideasList.appendChild(renderIdeaCard(c)));
+  }
+
+  // --- Library view: Notes / Memories / Reminders ---
+  function setLibraryTab(tab) {
+    libraryTab = tab;
+    libraryTabs.forEach((t) => {
+      const active = t.dataset.tab === tab;
+      t.classList.toggle("active", active);
+      t.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    ["notes", "memories", "reminders"].forEach((t) => {
+      const panel = document.getElementById("library-panel-" + t);
+      if (panel) panel.style.display = t === tab ? "block" : "none";
+    });
+    loadLibraryTab(tab);
+  }
+
+  libraryTabs.forEach((t) => {
+    t.addEventListener("click", () => setLibraryTab(t.dataset.tab));
+  });
+
+  function loadLibraryTab(tab) {
+    if (tab === "notes") loadNotes();
+    else if (tab === "memories") loadMemories();
+    else if (tab === "reminders") loadReminders();
+  }
+
+  function renderLibraryItem(opts) {
+    const item = document.createElement("div");
+    item.className = "library-item";
+    item.innerHTML =
+      '<div class="library-item-head">' +
+        '<span class="library-item-title">' + escapeHtml(opts.title || "") + "</span>" +
+        (opts.meta ? '<span class="library-item-meta">' + escapeHtml(opts.meta) + "</span>" : "") +
+      "</div>" +
+      (opts.body ? '<div class="library-item-body">' + escapeHtml(opts.body) + "</div>" : "") +
+      '<div class="library-item-actions"></div>';
+    const actions = item.querySelector(".library-item-actions");
+    (opts.actions || []).forEach((a) => {
+      const btn = document.createElement("button");
+      btn.className = "btn-ghost";
+      btn.textContent = a.label;
+      btn.addEventListener("click", a.onClick);
+      actions.appendChild(btn);
+    });
+    if (!opts.actions || opts.actions.length === 0) actions.remove();
+    return item;
+  }
+
+  async function loadNotes(query) {
+    if (!notesListEl) return;
+    const searching = !!(query && query.trim());
+    if (notesStatusEl) notesStatusEl.textContent = searching ? "Searching notes…" : "Loading notes…";
+    notesListEl.innerHTML = "";
+    if (notesFallbackEl) notesFallbackEl.style.display = "none";
+    const endpoint = searching
+      ? "/api/notes/search?q=" + encodeURIComponent(query.trim())
+      : "/api/notes?limit=50";
+    try {
+      const resp = await apiFetch(endpoint, { cache: "no-store" });
+      if (resp.status === 404) {
+        // The notes endpoints are not deployed yet: fall back to a
+        // clearly-labelled chat command. Never render fake note rows.
+        if (notesSearchWrap) notesSearchWrap.style.display = "none";
+        if (notesFallbackEl) notesFallbackEl.style.display = "block";
+        if (notesStatusEl) notesStatusEl.textContent = "";
+        return;
+      }
+      if (resp.status === 401) {
+        if (notesStatusEl) notesStatusEl.textContent = "Sign in to see your notes.";
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const data = await resp.json();
+      let items = [];
+      if (searching) {
+        // Search shape: [{filename, snippets: [{text}]}].
+        items = (Array.isArray(data) ? data : []).map((m) => ({
+          title: (m.filename || "").replace(/\.md$/, ""),
+          body: (m.snippets || []).map((s) => s.text).join(" … ").slice(0, 200),
+          meta: (m.total_matches_in_file || 0) + " match" + ((m.total_matches_in_file || 0) === 1 ? "" : "es"),
+          filename: m.filename,
+        }));
+      } else {
+        // List shape: [{filename, title, content, modified_at}].
+        const arr = Array.isArray(data) ? data : data.notes;
+        items = (Array.isArray(arr) ? arr : []).map((n) => ({
+          title: n.title || n.filename,
+          body: (n.content || "").split("\n").filter(Boolean).slice(0, 2).join(" ").slice(0, 200),
+          meta: formatDateTime(n.modified_at),
+          filename: n.filename,
+        }));
+      }
+      if (items.length === 0) {
+        if (notesStatusEl) notesStatusEl.textContent = searching ? "No notes matched that search." : "No notes yet — create one by asking Jarvis in Chat.";
+        return;
+      }
+      if (notesStatusEl) notesStatusEl.textContent = "";
+      items.forEach((n) => {
+        notesListEl.appendChild(renderLibraryItem({
+          title: n.title,
+          body: n.body,
+          meta: n.meta,
+          actions: [{
+            label: "Summarize in Chat",
+            onClick: () => askJarvis("Summarize my note '" + n.title + "'."),
+          }],
+        }));
+      });
+      libraryLoaded.notes = true;
+    } catch (e) {
+      if (notesStatusEl) notesStatusEl.textContent = "Couldn't load your notes — please try again.";
+    }
+  }
+
+  if (notesSearchBtn) {
+    notesSearchBtn.addEventListener("click", () => loadNotes(notesSearchInput ? notesSearchInput.value : ""));
+  }
+  if (notesSearchInput) {
+    notesSearchInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") loadNotes(notesSearchInput.value);
+    });
+  }
+  if (libraryFilesBtn) {
+    // No direct files endpoint: route to Chat (list_files tool).
+    libraryFilesBtn.addEventListener("click", () => askJarvis("List my workspace files."));
+  }
+  if (notesFallbackBtn) {
+    notesFallbackBtn.addEventListener("click", () => askJarvis("List my recent notes."));
+  }
+
+  async function loadMemories() {
+    if (!memoriesListEl) return;
+    if (memoriesStatusEl) memoriesStatusEl.textContent = "Loading memories…";
+    memoriesListEl.innerHTML = "";
+    try {
+      const resp = await apiFetch("/api/memories", { cache: "no-store" });
+      if (resp.status === 401) {
+        if (memoriesStatusEl) memoriesStatusEl.textContent = "Sign in to see your memories.";
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const items = await resp.json();
+      if (!Array.isArray(items) || items.length === 0) {
+        if (memoriesStatusEl) memoriesStatusEl.textContent = "No memories saved yet.";
+        return;
+      }
+      if (memoriesStatusEl) memoriesStatusEl.textContent = "";
+      items.forEach((m) => {
+        memoriesListEl.appendChild(renderLibraryItem({
+          title: m.key,
+          body: m.content,
+          meta: formatDateTime(m.updated_at),
+          actions: [{
+            label: "Delete",
+            onClick: async () => {
+              if (!window.confirm("Delete this memory ('" + m.key + "')?")) return;
+              try {
+                const del = await apiFetch("/api/memories/" + encodeURIComponent(m.key), { method: "DELETE" });
+                if (!del.ok) throw new Error("HTTP " + del.status);
+                loadMemories();
+              } catch (_) {
+                alert("Couldn't delete that memory — please try again.");
+              }
+            },
+          }],
+        }));
+      });
+      libraryLoaded.memories = true;
+    } catch (e) {
+      if (memoriesStatusEl) memoriesStatusEl.textContent = "Couldn't load your memories — please try again.";
+    }
+  }
+
+  async function loadReminders() {
+    if (!remindersListEl) return;
+    if (remindersStatusEl) remindersStatusEl.textContent = "Loading reminders…";
+    remindersListEl.innerHTML = "";
+    try {
+      const resp = await apiFetch("/api/reminders?include_completed=true", { cache: "no-store" });
+      if (resp.status === 401) {
+        if (remindersStatusEl) remindersStatusEl.textContent = "Sign in to see your reminders.";
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const items = await resp.json();
+      if (!Array.isArray(items) || items.length === 0) {
+        if (remindersStatusEl) remindersStatusEl.textContent = "No reminders yet — create one by asking Jarvis in Chat.";
+        return;
+      }
+      if (remindersStatusEl) remindersStatusEl.textContent = "";
+      items.forEach((r) => {
+        const actions = [];
+        if (!r.completed) {
+          actions.push({
+            label: "Complete",
+            onClick: async () => {
+              try {
+                const done = await apiFetch("/api/reminders/" + encodeURIComponent(r.id) + "/complete", { method: "PATCH" });
+                if (!done.ok) throw new Error("HTTP " + done.status);
+                loadReminders();
+              } catch (_) {
+                alert("Couldn't complete that reminder — please try again.");
+              }
+            },
+          });
+        }
+        actions.push({
+          label: "Delete",
+          onClick: async () => {
+            if (!window.confirm("Delete this reminder ('" + r.title + "')?")) return;
+            try {
+              const del = await apiFetch("/api/reminders/" + encodeURIComponent(r.id), { method: "DELETE" });
+              const data = await del.json().catch(() => ({}));
+              if (!del.ok) throw new Error(friendlyDetail(data.detail, "HTTP " + del.status));
+              if (data.requires_confirmation) {
+                if (remindersStatusEl) remindersStatusEl.textContent = "Delete needs your approval — check Activity to approve it.";
+              }
+              loadReminders();
+            } catch (err) {
+              if (remindersStatusEl) remindersStatusEl.textContent = "Couldn't delete that reminder: " + err.message;
+            }
+          },
+        });
+        remindersListEl.appendChild(renderLibraryItem({
+          title: (r.completed ? "✓ " : "") + r.title,
+          body: r.notes || "",
+          meta: r.due_time || "",
+          actions,
+        }));
+      });
+      libraryLoaded.reminders = true;
+    } catch (e) {
+      if (remindersStatusEl) remindersStatusEl.textContent = "Couldn't load your reminders — please try again.";
+    }
+  }
+
+  // --- Activity view: pending confirmations + audit trail ---
+  async function loadActivity() {
+    loadPendingConfirmationsActivity();
     loadRecentActions();
-  });
-  closeActionsBtn.addEventListener("click", closeAllDrawers);
-  refreshActionsBtn.addEventListener("click", loadRecentActions);
+  }
 
-  navSettingsBtn.addEventListener("click", () => {
-    openDrawer(settingsDrawer);
-    loadConnectorsStatus();
-  });
-  closeSettingsBtn.addEventListener("click", closeAllDrawers);
-  drawerBackdrop.addEventListener("click", closeAllDrawers);
+  async function loadPendingConfirmationsActivity() {
+    if (!pendingConfirmationsList) return;
+    pendingConfirmationsList.innerHTML = '<div class="actions-empty">Loading…</div>';
+    try {
+      const resp = await apiFetch("/api/confirm/pending");
+      if (resp.status === 401) {
+        pendingConfirmationsList.innerHTML = '<div class="actions-empty">Sign in to see confirmations.</div>';
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const items = await resp.json();
+      if (!Array.isArray(items) || items.length === 0) {
+        pendingConfirmationsList.innerHTML = '<div class="actions-empty">Nothing waiting for approval.</div>';
+        return;
+      }
+      pendingConfirmationsList.innerHTML = "";
+      items.forEach((item) => renderActivityConfirmation(item));
+    } catch (e) {
+      pendingConfirmationsList.innerHTML = '<div class="actions-empty">Couldn\'t load confirmations — please try again.</div>';
+    }
+  }
+
+  function renderActivityConfirmation(action) {
+    const existing = document.getElementById(`act-conf-${action.confirmation_id}`);
+    if (existing) return;
+    const card = document.createElement("div");
+    card.id = `act-conf-${action.confirmation_id}`;
+    card.className = "confirmation-card";
+    card.innerHTML = `
+      <h4>Action Confirmation Required</h4>
+      <p class="confirmation-desc">${escapeHtml(action.description || action.tool_name)}</p>
+      <div class="confirmation-buttons">
+        <button class="btn-confirm" data-id="${action.confirmation_id}">Approve</button>
+        <button class="btn-deny" data-id="${action.confirmation_id}">Deny</button>
+      </div>
+    `;
+    pendingConfirmationsList.appendChild(card);
+    card.querySelector(".btn-confirm").addEventListener("click", () => resolveActivityConfirmation(action.confirmation_id, true, card));
+    card.querySelector(".btn-deny").addEventListener("click", () => resolveActivityConfirmation(action.confirmation_id, false, card));
+  }
+
+  async function resolveActivityConfirmation(confId, approve, cardEl) {
+    try {
+      const resp = await apiFetch("/api/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirmation_id: confId, approve }),
+      });
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(friendlyDetail(errData.detail, "Couldn't submit that confirmation — please try again."));
+      }
+      const res = await resp.json();
+      cardEl.innerHTML = `
+        <p class="confirmation-desc"><strong>Action ${approve ? "Approved" : "Denied"}:</strong> ${escapeHtml(res.message || "Completed.")}</p>
+      `;
+    } catch (e) {
+      alert("Failed to submit confirmation: " + e.message);
+    }
+  }
 
   async function loadRecentActions() {
     actionsList.innerHTML = '<div class="actions-empty">Loading audit actions...</div>';
@@ -1401,4 +1880,16 @@ document.addEventListener("DOMContentLoaded", () => {
       actionsList.innerHTML = `<div class="actions-empty">${escapeHtml(msg)}</div>`;
     }
   }
+
+  if (refreshActionsBtn) refreshActionsBtn.addEventListener("click", loadActivity);
+
+  // --- Initial view from the URL hash (deep links + back button) ---
+  (function initViewFromHash() {
+    const hash = (window.location.hash || "").replace(/^#/, "");
+    if (VIEWS.includes(hash)) {
+      showView(hash, { updateHash: false });
+    } else {
+      showView("chat", { updateHash: false });
+    }
+  })();
 });

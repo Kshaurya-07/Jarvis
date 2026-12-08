@@ -1,5 +1,5 @@
 // Jarvis Mobile Companion Service Worker
-const CACHE_NAME = "jarvis-mobile-v2";
+const CACHE_NAME = "jarvis-mobile-v3";
 const APP_SHELL = [
   "./",
   "./index.html",

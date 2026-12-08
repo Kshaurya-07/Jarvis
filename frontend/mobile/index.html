@@ -17,11 +17,9 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <div id="cursor-glow" aria-hidden="true"></div>
-  <div id="cursor-ring" aria-hidden="true"></div>
   <!-- Ambient 3D backdrop: drifting orbs at different depths (CSS drift +
        pointer parallax). Decorative only: pointer-events none, behind the
-       app, hidden on touch and under prefers-reduced-motion. -->
+       app, hidden on touch, small screens and under prefers-reduced-motion. -->
   <div id="ambient-3d" aria-hidden="true">
     <span class="orb orb-1" data-depth="14"><i></i></span>
     <span class="orb orb-2" data-depth="26"><i></i></span>
@@ -30,357 +28,506 @@
     <span class="orb orb-5" data-depth="70"><i></i></span>
   </div>
   <div class="app-container">
-    <!-- Starfield: static dot layer behind the chat stream (see style.css). -->
-    <div id="starfield" aria-hidden="true"></div>
-    <!-- Top Bar -->
-    <header class="app-header">
-      <div class="header-brand">
-        <span class="logo-orb" aria-hidden="true"></span>
-        <h1>Jarvis <span class="badge">Companion</span></h1>
-      </div>
-      <div class="header-actions">
-        <a href="/" class="nav-pill" title="About Jarvis — vision, capabilities and roadmap" aria-label="About Jarvis">
-          <span>About Jarvis</span>
-        </a>
-        <div id="connection-pill" class="connection-pill checking" title="Connection Status">
-          <span class="status-dot"></span>
-          <span id="connection-text" class="status-text">Connecting...</span>
+    <div class="app-shell">
+      <!-- Sidebar navigation (reference: icon + label rows on black). -->
+      <nav id="sidebar" aria-label="Companion navigation">
+        <div class="sidebar-top">
+          <button id="sidebar-back-btn" class="icon-btn" title="Close menu" aria-label="Close menu">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
+          </button>
+          <span class="logo-orb" aria-hidden="true"></span>
+          <span class="sidebar-wordmark">Jarvis</span>
         </div>
-        <button id="nav-actions-btn" class="icon-btn" title="View Recent Audit Logs" aria-label="Recent Actions">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-        </button>
-        <button id="nav-settings-btn" class="icon-btn" title="Settings & Privacy" aria-label="Settings">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
-        </button>
-      </div>
-    </header>
-
-    <div class="scroll-progress" aria-hidden="true"><span id="scroll-progress-fill" class="scroll-progress-fill"></span></div>
-
-    <!-- Network notice banner (sign-in prompt in cloud mode; legacy pairing in local mode) -->
-    <div id="network-notice" class="network-notice" style="display: none;">
-      <div class="notice-content">
-        <svg class="notice-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
-        <span id="network-notice-text">You're not signed in yet. Sign in with Google to chat from anywhere — your notes, reminders and history follow your account.</span>
-        <button id="notice-pair-btn" class="notice-action-btn">Sign in with Google</button>
-      </div>
-      <button id="close-notice-btn" class="notice-close" aria-label="Dismiss">&times;</button>
-    </div>
-
-    <!-- Active Stop Bar (Visible when command in progress) -->
-    <div id="active-operation-bar" class="active-operation-bar" style="display: none;">
-      <div class="spinner-small" aria-hidden="true"></div>
-      <span id="active-op-label">Assistant is thinking & running tools...</span>
-      <button id="stop-btn" class="stop-control-btn" title="Abort in-flight operation">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
-        <span>Stop</span>
-      </button>
-    </div>
-
-    <!-- Speech Recording Indicator -->
-    <div id="recording-banner" class="recording-banner" style="display: none;">
-      <div class="recording-dot"></div>
-      <span class="recording-label">Listening... Speak now</span>
-      <button id="cancel-voice-btn" class="btn-cancel-voice">Cancel</button>
-    </div>
-
-    <!-- Main Chat & Assistant Response Area -->
-    <main id="chat-stream" class="chat-stream" role="log" aria-live="polite">
-      <div id="chat-wordmark" class="chat-wordmark" aria-hidden="true">JARVIS</div>
-      <!-- Onboarding: three steps, no jargon. Hidden once signed in + key saved. -->
-      <section id="onboarding-banner" class="onboarding" style="display: none;">
-        <p class="eyebrow"><span class="eyebrow-num">01</span> &nbsp;Get set up in a minute</p>
-        <h2>Your companion, everywhere you are</h2>
-        <p>No laptop, no install, no setup on your side. Three quick steps:</p>
-        <ol>
-          <li id="onboard-step-1"><span class="step-num">1</span><span>Sign in with Google</span></li>
-          <li id="onboard-step-2"><span class="step-num">2</span><span>Add your free Gemini key (Settings below)</span></li>
-          <li id="onboard-step-3"><span class="step-num">3</span><span>Start chatting — same notes, reminders &amp; history on every device</span></li>
-        </ol>
-        <button id="onboard-signin-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; border-radius:999px; cursor:pointer;">Sign in with Google</button>
-      </section>
-      <!-- Welcome Message -->
-      <div class="message assistant-message welcome-card">
-        <div class="message-header">
-          <span class="sender-name">Jarvis Assistant</span>
-          <span class="timestamp">Ready</span>
-        </div>
-        <div class="message-body">
-          <p>Hello! I am Jarvis, your personal AI companion — here on your phone, your laptop, and your tablet, all in sync.</p>
-          <ul class="quick-tips">
-            <li>Ask questions or search your notes</li>
-            <li>Manage reminders and memories</li>
-            <li>Search the web or get a daily briefing</li>
-          </ul>
-        </div>
-      </div>
-    </main>
-
-    <!-- Bottom Command Input Bar -->
-    <footer class="app-footer">
-      <div class="input-row">
-        <!-- Push-to-Talk Voice Button -->
-        <button id="voice-btn" class="touch-btn voice-btn" title="Push to talk (hold or tap to record)" aria-label="Voice input">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z"/><path d="M19 10v2a7 7 0 01-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
-        </button>
-
-        <!-- Command Input Textarea -->
-        <div class="input-field-wrapper">
-          <textarea
-            id="command-input"
-            class="command-input"
-            placeholder="Type a command or question..."
-            rows="1"
-            maxlength="4096"
-            aria-label="Command Input"
-          ></textarea>
-        </div>
-
-        <!-- Touch-Friendly Send Button -->
-        <button id="send-btn" class="touch-btn send-btn" title="Send Command" aria-label="Send">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-        </button>
-      </div>
-
-      <!-- Quick Command Chips -->
-      <div class="quick-chips-scroll">
-        <button class="chip" data-cmd="What is the system status?">System Status</button>
-        <button class="chip" data-cmd="Give me my daily briefing.">Daily Briefing</button>
-        <button class="chip" data-cmd="List my upcoming reminders.">Reminders</button>
-        <button class="chip" data-cmd="List my recent notes.">Recent Notes</button>
-        <button class="chip" data-cmd="Show my most recent note and summarize it.">Summarize Latest Note</button>
-      </div>
-    </footer>
-  </div>
-
-  <!-- Recent Actions Drawer (Audit Logs Feed) -->
-  <aside id="actions-drawer" class="drawer" aria-hidden="true">
-    <div class="drawer-header">
-      <h2>Recent Audit Actions</h2>
-      <div class="drawer-actions">
-        <button id="refresh-actions-btn" class="icon-btn-small" title="Refresh Actions" aria-label="Refresh">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
-        </button>
-        <button id="close-actions-btn" class="drawer-close" aria-label="Close Drawer">&times;</button>
-      </div>
-    </div>
-    <div class="drawer-content">
-      <p class="drawer-desc">Audit trail of tools executed by the assistant. Secrets, passwords, and file contents are never stored in logs.</p>
-      <div id="actions-list" class="actions-list">
-        <div class="actions-empty">No recent actions logged yet.</div>
-      </div>
-    </div>
-  </aside>
-
-  <!-- Settings & Privacy Drawer -->
-  <aside id="settings-drawer" class="drawer" aria-hidden="true">
-    <div class="drawer-header">
-      <h2>Settings & Privacy</h2>
-      <button id="close-settings-btn" class="drawer-close" aria-label="Close Drawer">&times;</button>
-    </div>
-    <div class="drawer-content">
-      <section class="settings-section highlight-section">
-        <h3>Your account</h3>
-        <p class="settings-subtext">Jarvis lives in the cloud. Sign in once — your chats, notes, reminders and memories follow you to every device.</p>
-        <div id="account-signed-out">
-          <button id="signin-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; border-radius:999px; cursor:pointer;">Sign in with Google</button>
-        </div>
-        <div id="account-signed-in" style="display: none;">
-          <p class="account-email">Signed in as <strong id="account-email">—</strong></p>
-          <button id="logout-btn" class="btn-secondary" style="width:100%; padding:0.5rem; cursor:pointer;">Sign out</button>
-        </div>
-      </section>
-
-      <section class="settings-section">
-        <h3>Your Gemini key</h3>
-        <p class="settings-subtext">Jarvis uses <strong>your own</strong> free Gemini key — there is no shared key and no bill for anyone else. Your key is encrypted on the server and never shown again after saving.</p>
-        <p id="key-status" class="key-status">Checking…</p>
-        <ol style="margin: 0 0 10px 18px; font-size: 0.85rem; color: var(--muted);">
-          <li>Open <a href="https://aistudio.google.com/" target="_blank" rel="noopener">Google AI Studio</a> and tap <strong>Get API key</strong>.</li>
-          <li>Copy the key (it starts with <code>AIza</code> or <code>AQ.</code>).</li>
-          <li>Paste it below and tap <strong>Save key</strong>.</li>
-        </ol>
-        <div class="form-group">
-          <label for="gemini-key-input" style="display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;">Gemini API key</label>
-          <input type="password" id="gemini-key-input" class="settings-input" placeholder="AIza… or AQ.…" autocomplete="off" spellcheck="false" style="width:100%; padding:0.5rem; background:#121215; border:1px solid var(--line); border-radius:6px; color:#f5f1e8; font-size:0.85rem;">
-        </div>
-        <button id="save-key-btn" class="btn-primary" style="width:100%; margin-top:0.75rem; padding:0.6rem; border:none; border-radius:999px; cursor:pointer;">Save key</button>
-        <button id="delete-key-btn" class="btn-secondary" style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer;">Remove saved key</button>
-        <p id="key-message" class="key-status"></p>
-      </section>
-
-      <section class="settings-section">
-        <h3>Connectors</h3>
-        <p class="settings-subtext">Connect the apps Jarvis may read — one permission per connection. Jarvis only reads what you connect, and only when you ask it to. Nothing is read in the background, and disconnecting revokes access and deletes the stored tokens.</p>
-        <p id="connectors-status" class="key-status">Checking…</p>
-
-        <h4 style="font-size:0.85rem; margin:0 0 6px;">Gmail</h4>
-        <p class="settings-subtext">Read your Gmail messages — senders, subjects and message text — only when you ask Jarvis to check or summarize mail. Jarvis never sends, deletes or archives mail.</p>
-        <p id="connector-gmail-state" class="key-status">Not connected</p>
-        <button id="connector-gmail-connect-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; border-radius:999px; cursor:pointer;">Connect Gmail</button>
-        <button id="connector-gmail-disconnect-btn" class="btn-secondary" style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer; display:none;">Disconnect Gmail</button>
-
-        <h4 style="font-size:0.85rem; margin:14px 0 6px;">Google Calendar</h4>
-        <p class="settings-subtext">Read your Google Calendar events — titles, times and locations — only when you ask Jarvis about your schedule. Jarvis never creates, edits or deletes events.</p>
-        <p id="connector-calendar-state" class="key-status">Not connected</p>
-        <button id="connector-calendar-connect-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; border-radius:999px; cursor:pointer;">Connect Calendar</button>
-        <button id="connector-calendar-disconnect-btn" class="btn-secondary" style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer; display:none;">Disconnect Calendar</button>
-
-        <p class="settings-subtext" style="margin-top:0.75rem;">Gmail and Calendar share one Google connection — connecting one connects both, and disconnecting one disconnects both. Connecting opens Google's own sign-in page; Jarvis stores the access encrypted on the server, under your account only. More connectors are coming.</p>
-      </section>
-
-      <section class="settings-section">
-        <h3>Cloud backend address</h3>
-        <p class="settings-subtext">Usually leave this blank — the app talks to the backend on the same address it was opened from. Only set it if your backend lives somewhere else.</p>
-        <div class="form-group" style="margin-top: 0.5rem;">
-          <label for="api-base-url-input" style="display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;">Backend URL (optional)</label>
-          <input type="url" id="api-base-url-input" class="settings-input" placeholder="https://your-backend.example.com" autocomplete="off" spellcheck="false" style="width:100%; padding:0.5rem; background:#121215; border:1px solid var(--line); border-radius:6px; color:#f5f1e8; font-size:0.85rem;">
-        </div>
-      </section>
-
-      <section class="settings-section highlight-section">
-        <h3>Legacy: laptop pairing (Tailscale)</h3>
-        <p class="settings-subtext">Only for the old local mode — a laptop backend reached over a private Tailscale network. The cloud app above needs no laptop at all.</p>
-        <p class="settings-subtext">
-          Connect securely to your Windows laptop over private Tailscale. No cloud relays or open ports.
-        </p>
-
-        <div class="form-group" style="margin-top: 0.75rem;">
-          <label for="remote-gateway-url" style="display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;">Laptop Tailscale Address</label>
-          <input type="url" id="remote-gateway-url" class="settings-input" placeholder="https://my-laptop.tailnet-xyz.ts.net" autocomplete="off" spellcheck="false" style="width:100%; padding:0.5rem; background:#121215; border:1px solid var(--line); border-radius:6px; color:#f5f1e8; font-size:0.85rem;">
-          <small style="display:block; color:var(--text-muted); font-size:0.75rem; margin-top:0.25rem;">Provided by running <code>tailscale serve</code> on your laptop.</small>
-        </div>
-
-        <div id="pair-controls-container" style="margin-top: 0.75rem;">
-          <div class="form-group">
-            <label for="pairing-code-input" style="display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;">One-Time Pairing Code</label>
-            <input type="text" id="pairing-code-input" class="settings-input" placeholder="e.g. 749218" maxlength="8" autocomplete="off" inputmode="numeric" style="width:100%; padding:0.5rem; background:#000000; border:1px solid var(--border); border-radius:6px; color:#fff; font-size:1.1rem; letter-spacing:2px; font-weight:bold;">
-            <small style="display:block; color:var(--text-muted); font-size:0.75rem; margin-top:0.25rem;">Run <code>python -m app.cli pair</code> on your laptop to generate a 5-minute code.</small>
+        <ul class="sidebar-nav">
+          <li>
+            <button class="sidebar-item active" data-view="chat" id="nav-chat" aria-current="page">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z"/></svg>
+              <span>Chat</span>
+            </button>
+          </li>
+          <li>
+            <button class="sidebar-item" data-view="ideas" id="nav-ideas">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 00-4 12.7c.6.5 1 1.4 1 2.3h6c0-.9.4-1.8 1-2.3A7 7 0 0012 2z"/></svg>
+              <span>Ideas</span>
+            </button>
+          </li>
+          <li>
+            <button class="sidebar-item" data-view="library" id="nav-library">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l4.5 7.5h-9L12 3z"/><circle cx="18" cy="16.5" r="3.5"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+              <span>Library</span>
+            </button>
+          </li>
+          <li>
+            <button class="sidebar-item" data-view="connectors" id="nav-connectors">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+              <span>Connectors</span>
+            </button>
+          </li>
+          <li>
+            <button class="sidebar-item" data-view="activity" id="nav-activity">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11"/><path d="M9 12h11"/><path d="M9 18h11"/><path d="M4 6h.01"/><path d="M4 12h.01"/><path d="M3.5 17.5l1.5 1.5 2.5-2.5"/></svg>
+              <span>Activity</span>
+            </button>
+          </li>
+          <li>
+            <button class="sidebar-item" data-view="settings" id="nav-settings">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
+              <span>Settings</span>
+            </button>
+          </li>
+        </ul>
+        <div class="sidebar-bottom">
+          <div id="connection-pill" class="connection-pill checking" title="Connection Status">
+            <span class="status-dot"></span>
+            <span id="connection-text" class="status-text">Connecting...</span>
           </div>
-          <button id="pair-submit-btn" class="btn-primary" style="width:100%; margin-top:0.75rem; padding:0.6rem; border-radius:6px; background:var(--accent); color:#000000; font-weight:bold; cursor:pointer;">Connect & Pair</button>
+          <p id="sidebar-account-email" class="sidebar-email">Not signed in</p>
         </div>
+      </nav>
 
-        <div id="paired-status-container" style="display: none; margin-top: 0.75rem; padding: 0.75rem; background: rgba(34, 197, 94, 0.1); border: 1px solid rgba(34, 197, 94, 0.3); border-radius: 6px;">
-          <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem;">
-            <span class="status-dot online" style="background:#22c55e; width:8px; height:8px; border-radius:50%; display:inline-block;"></span>
-            <strong style="color: #4ade80; font-size: 0.85rem;">Paired & Active</strong>
+      <div class="main-column">
+        <!-- Top Bar -->
+        <header class="app-header">
+          <div class="header-inner">
+            <button id="menu-btn" class="icon-btn" title="Open menu" aria-label="Open menu">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M3 6h18"/><path d="M3 12h18"/><path d="M3 18h18"/></svg>
+            </button>
+            <div class="header-brand">
+              <span class="logo-orb" aria-hidden="true"></span>
+              <h1>Jarvis <span class="badge">Companion</span></h1>
+            </div>
+            <div class="header-actions">
+              <a href="/" class="nav-pill" title="About Jarvis — vision, capabilities and roadmap" aria-label="About Jarvis">
+                <span>About Jarvis</span>
+              </a>
+            </div>
           </div>
-          <p style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 0.75rem;">Session token held in volatile memory only. Never stored in localStorage.</p>
-          <button id="disconnect-btn" class="btn-secondary" style="width:100%; padding:0.5rem; background:#ef4444; color:#fff; border:none; border-radius:6px; font-weight:bold; cursor:pointer;">Disconnect & Revoke Token</button>
+        </header>
+
+        <div class="scroll-progress" aria-hidden="true"><span id="scroll-progress-fill" class="scroll-progress-fill"></span></div>
+
+        <div id="views">
+          <!-- Chat view -->
+          <section class="view active" id="view-chat" data-view="chat" aria-label="Chat">
+            <!-- Starfield: static dot layer behind the chat stream only (see style.css). -->
+            <div id="starfield" aria-hidden="true"></div>
+            <!-- Network notice banner (sign-in prompt in cloud mode; legacy pairing in local mode) -->
+            <div id="network-notice" class="network-notice" style="display: none;">
+              <div class="notice-content">
+                <svg class="notice-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+                <span id="network-notice-text">You're not signed in yet. Sign in with Google to chat from anywhere — your notes, reminders and history follow your account.</span>
+                <button id="notice-pair-btn" class="notice-action-btn">Sign in with Google</button>
+              </div>
+              <button id="close-notice-btn" class="notice-close" aria-label="Dismiss">&times;</button>
+            </div>
+
+            <!-- Active Stop Bar (Visible when command in progress) -->
+            <div id="active-operation-bar" class="active-operation-bar" style="display: none;">
+              <div class="spinner-small" aria-hidden="true"></div>
+              <span id="active-op-label">Assistant is thinking & running tools...</span>
+              <button id="stop-btn" class="stop-control-btn" title="Abort in-flight operation">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
+                <span>Stop</span>
+              </button>
+            </div>
+
+            <!-- Speech Recording Indicator -->
+            <div id="recording-banner" class="recording-banner" style="display: none;">
+              <div class="recording-dot"></div>
+              <span class="recording-label">Listening... Speak now</span>
+              <button id="cancel-voice-btn" class="btn-cancel-voice">Cancel</button>
+            </div>
+
+            <!-- Main Chat & Assistant Response Area -->
+            <main id="chat-stream" class="chat-stream" role="log" aria-live="polite">
+              <div id="chat-wordmark" class="chat-wordmark" aria-hidden="true">JARVIS</div>
+              <!-- Onboarding: three steps, no jargon. Hidden once signed in + key saved. -->
+              <section id="onboarding-banner" class="onboarding" style="display: none;">
+                <p class="eyebrow"><span class="eyebrow-num">01</span> &nbsp;Get set up in a minute</p>
+                <h2>Your companion, everywhere you are</h2>
+                <p>No laptop, no install, no setup on your side. Three quick steps:</p>
+                <ol>
+                  <li id="onboard-step-1"><span class="step-num">1</span><span>Sign in with Google</span></li>
+                  <li id="onboard-step-2"><span class="step-num">2</span><span>Add your free Gemini key (Settings below)</span></li>
+                  <li id="onboard-step-3"><span class="step-num">3</span><span>Start chatting — same notes, reminders &amp; history on every device</span></li>
+                </ol>
+                <button id="onboard-signin-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; cursor:pointer;">Sign in with Google</button>
+              </section>
+              <!-- Welcome Message -->
+              <div class="message assistant-message welcome-card">
+                <div class="message-header">
+                  <span class="sender-name">Jarvis Assistant</span>
+                  <span class="timestamp">Ready</span>
+                </div>
+                <div class="message-body">
+                  <p>Hello! I am Jarvis, your personal AI companion — here on your phone, your laptop, and your tablet, all in sync.</p>
+                  <ul class="quick-tips">
+                    <li>Ask questions or search your notes</li>
+                    <li>Manage reminders and memories</li>
+                    <li>Search the web or get a daily briefing</li>
+                  </ul>
+                </div>
+              </div>
+            </main>
+          </section>
+
+          <!-- Ideas view: prompt launcher built only from real loaded data. -->
+          <section class="view" id="view-ideas" data-view="ideas" aria-label="Ideas">
+            <div class="view-content">
+              <div class="view-header">
+                <p class="eyebrow"><span class="eyebrow-num">02</span> &nbsp;·&nbsp; Ideas</p>
+                <h2 class="view-title">Suggested next steps</h2>
+                <p class="view-sub">Prompts built from your reminders, notes and connections — tap one to ask Jarvis.</p>
+                <button class="btn-ghost ask-about-btn" data-cmd="Give me my daily briefing.">Ask Jarvis about this</button>
+              </div>
+              <p id="ideas-status" class="key-status"></p>
+              <div id="ideas-list" class="idea-grid"></div>
+            </div>
+          </section>
+
+          <!-- Library view: Notes / Memories / Reminders. -->
+          <section class="view" id="view-library" data-view="library" aria-label="Library">
+            <div class="view-content">
+              <div class="view-header">
+                <p class="eyebrow"><span class="eyebrow-num">03</span> &nbsp;·&nbsp; Library</p>
+                <h2 class="view-title">Library</h2>
+                <p class="view-sub">Your notes, memories and reminders — the same data Jarvis uses when you chat.</p>
+                <button class="btn-ghost ask-about-btn" data-cmd="List my recent notes.">Ask Jarvis about this</button>
+              </div>
+              <div class="tabs" role="tablist" aria-label="Library sections">
+                <button class="tab active" data-tab="notes" id="library-tab-notes" role="tab" aria-selected="true">Notes</button>
+                <button class="tab" data-tab="memories" id="library-tab-memories" role="tab" aria-selected="false">Memories</button>
+                <button class="tab" data-tab="reminders" id="library-tab-reminders" role="tab" aria-selected="false">Reminders</button>
+              </div>
+              <div class="tab-panel" id="library-panel-notes" role="tabpanel">
+                <div id="notes-search-wrap" class="library-toolbar">
+                  <input id="notes-search-input" class="settings-input" type="search" placeholder="Search notes…" autocomplete="off" aria-label="Search notes">
+                  <button id="notes-search-btn" class="btn-ghost">Search</button>
+                </div>
+                <div class="library-files-row">
+                  <button id="library-files-btn" class="btn-ghost">Files — browse your workspace in Chat</button>
+                </div>
+                <p id="notes-status" class="key-status"></p>
+                <div id="notes-list" class="library-list"></div>
+                <div id="notes-fallback" style="display: none;">
+                  <p class="settings-subtext">The notes list isn't available in this app yet — ask in Chat instead.</p>
+                  <button id="notes-fallback-btn" class="btn-primary">List my recent notes</button>
+                </div>
+              </div>
+              <div class="tab-panel" id="library-panel-memories" role="tabpanel" style="display: none;">
+                <p id="memories-status" class="key-status"></p>
+                <div id="memories-list" class="library-list"></div>
+              </div>
+              <div class="tab-panel" id="library-panel-reminders" role="tabpanel" style="display: none;">
+                <p id="reminders-status" class="key-status"></p>
+                <div id="reminders-list" class="library-list"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Connectors view: the canonical home for connectors. -->
+          <section class="view" id="view-connectors" data-view="connectors" aria-label="Connectors">
+            <div class="view-content">
+              <div class="view-header">
+                <p class="eyebrow"><span class="eyebrow-num">04</span> &nbsp;·&nbsp; Connectors</p>
+                <h2 class="view-title">Connectors</h2>
+                <p class="view-sub">Connect the apps Jarvis may read — one permission per connection. Jarvis only reads what you connect, and only when you ask it to. Nothing is read in the background, and disconnecting revokes access and deletes the stored tokens.</p>
+                <button class="btn-ghost ask-about-btn" data-cmd="What apps are connected to Jarvis?">Ask Jarvis about this</button>
+              </div>
+              <p id="connectors-status" class="key-status">Checking…</p>
+
+              <h3 class="view-group-title">Available</h3>
+              <div class="connector-card card">
+                <div class="connector-head">
+                  <h4>Gmail</h4>
+                  <span id="connector-gmail-badge" class="badge badge-amber">Requires permission</span>
+                </div>
+                <p class="settings-subtext">Read your Gmail messages — senders, subjects and message text — only when you ask Jarvis to check or summarize mail. Jarvis never sends, deletes or archives mail.</p>
+                <p id="connector-gmail-state" class="key-status">Not connected</p>
+                <button id="connector-gmail-connect-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; cursor:pointer;">Connect Gmail</button>
+                <button id="connector-gmail-disconnect-btn" class="btn-secondary" style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer; display:none;">Disconnect Gmail</button>
+              </div>
+
+              <div class="connector-card card">
+                <div class="connector-head">
+                  <h4>Google Calendar</h4>
+                  <span id="connector-calendar-badge" class="badge badge-amber">Requires permission</span>
+                </div>
+                <p class="settings-subtext">Read your Google Calendar events — titles, times and locations — only when you ask Jarvis about your schedule. Jarvis never creates, edits or deletes events.</p>
+                <p id="connector-calendar-state" class="key-status">Not connected</p>
+                <button id="connector-calendar-connect-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; cursor:pointer;">Connect Calendar</button>
+                <button id="connector-calendar-disconnect-btn" class="btn-secondary" style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer; display:none;">Disconnect Calendar</button>
+              </div>
+
+              <p class="settings-subtext" style="margin-top:0.75rem;">Gmail and Calendar share one Google connection — connecting one connects both, and disconnecting one disconnects both. Connecting opens Google's own sign-in page; Jarvis stores the access encrypted on the server, under your account only. More connectors are coming.</p>
+
+              <h3 class="view-group-title">More connectors</h3>
+              <div class="connector-card card connector-disabled">
+                <div class="connector-head">
+                  <h4>More connectors</h4>
+                  <span class="badge badge-grey">Coming soon</span>
+                </div>
+                <p class="settings-subtext">Gmail and Calendar are the only connectors available right now. More connectors are coming — they'll appear here when they're ready. Nothing else is connected.</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- Activity view: pending confirmations + audit trail. -->
+          <section class="view" id="view-activity" data-view="activity" aria-label="Activity">
+            <div class="view-content">
+              <div class="view-header">
+                <p class="eyebrow"><span class="eyebrow-num">05</span> &nbsp;·&nbsp; Activity</p>
+                <h2 class="view-title">Activity</h2>
+                <p class="view-sub">Confirmations waiting on you, then the audit trail of tools Jarvis ran.</p>
+                <button class="btn-ghost ask-about-btn" data-cmd="Show my recent actions.">Ask Jarvis about this</button>
+              </div>
+              <h3 class="view-group-title">Waiting for approval</h3>
+              <div id="pending-confirmations-list">
+                <div class="actions-empty">Nothing waiting for approval.</div>
+              </div>
+              <h3 class="view-group-title">Recent actions</h3>
+              <div class="view-header-actions">
+                <button id="refresh-actions-btn" class="btn-ghost">Refresh</button>
+              </div>
+              <p class="drawer-desc">Audit trail of tools executed by the assistant. Secrets, passwords, and file contents are never stored in logs.</p>
+              <div id="actions-list" class="actions-list">
+                <div class="actions-empty">No recent actions logged yet.</div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Settings view: all current settings sections, in order. -->
+          <section class="view" id="view-settings" data-view="settings" aria-label="Settings">
+            <div class="view-content">
+              <div class="view-header">
+                <p class="eyebrow"><span class="eyebrow-num">06</span> &nbsp;·&nbsp; Settings</p>
+                <h2 class="view-title">Settings &amp; Privacy</h2>
+                <p class="view-sub">Your account, key, data and privacy — everything about this Companion.</p>
+                <button class="btn-ghost ask-about-btn" data-cmd="What is the system status?">Ask Jarvis about this</button>
+              </div>
+
+              <section class="settings-section highlight-section">
+                <h3>Your account</h3>
+                <p class="settings-subtext">Jarvis lives in the cloud. Sign in once — your chats, notes, reminders and memories follow you to every device.</p>
+                <div id="account-signed-out">
+                  <button id="signin-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; cursor:pointer;">Sign in with Google</button>
+                </div>
+                <div id="account-signed-in" style="display: none;">
+                  <p class="account-email">Signed in as <strong id="account-email">—</strong></p>
+                  <button id="logout-btn" class="btn-secondary" style="width:100%; padding:0.5rem; cursor:pointer;">Sign out</button>
+                </div>
+              </section>
+
+              <section class="settings-section">
+                <h3>Your Gemini key</h3>
+                <p class="settings-subtext">Jarvis uses <strong>your own</strong> free Gemini key — there is no shared key and no bill for anyone else. Your key is encrypted on the server and never shown again after saving.</p>
+                <p id="key-status" class="key-status">Checking…</p>
+                <ol style="margin: 0 0 10px 18px; font-size: 0.85rem; color: var(--muted);">
+                  <li>Open <a href="https://aistudio.google.com/" target="_blank" rel="noopener">Google AI Studio</a> and tap <strong>Get API key</strong>.</li>
+                  <li>Copy the key (it starts with <code>AIza</code> or <code>AQ.</code>).</li>
+                  <li>Paste it below and tap <strong>Save key</strong>.</li>
+                </ol>
+                <div class="form-group">
+                  <label for="gemini-key-input" style="display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;">Gemini API key</label>
+                  <input type="password" id="gemini-key-input" class="settings-input" placeholder="AIza… or AQ.…" autocomplete="off" spellcheck="false" style="width:100%; padding:0.5rem; background:#121215; border:1px solid var(--line); border-radius:6px; color:#f5f1e8; font-size:0.85rem;">
+                </div>
+                <button id="save-key-btn" class="btn-primary" style="width:100%; margin-top:0.75rem; padding:0.6rem; border:none; cursor:pointer;">Save key</button>
+                <button id="delete-key-btn" class="btn-secondary" style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer;">Remove saved key</button>
+                <p id="key-message" class="key-status"></p>
+              </section>
+
+              <section class="settings-section">
+                <h3>Cloud backend address</h3>
+                <p class="settings-subtext">Usually leave this blank — the app talks to the backend on the same address it was opened from. Only set it if your backend lives somewhere else.</p>
+                <div class="form-group" style="margin-top: 0.5rem;">
+                  <label for="api-base-url-input" style="display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;">Backend URL (optional)</label>
+                  <input type="url" id="api-base-url-input" class="settings-input" placeholder="https://your-backend.example.com" autocomplete="off" spellcheck="false" style="width:100%; padding:0.5rem; background:#121215; border:1px solid var(--line); border-radius:6px; color:#f5f1e8; font-size:0.85rem;">
+                </div>
+              </section>
+
+              <section class="settings-section highlight-section">
+                <h3>Legacy: laptop pairing (Tailscale)</h3>
+                <p class="settings-subtext">Only for the old local mode — a laptop backend reached over a private Tailscale network. The cloud app above needs no laptop at all.</p>
+                <p class="settings-subtext">
+                  Connect securely to your Windows laptop over private Tailscale. No cloud relays or open ports.
+                </p>
+
+                <div class="form-group" style="margin-top: 0.75rem;">
+                  <label for="remote-gateway-url" style="display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;">Laptop Tailscale Address</label>
+                  <input type="url" id="remote-gateway-url" class="settings-input" placeholder="https://my-laptop.tailnet-xyz.ts.net" autocomplete="off" spellcheck="false" style="width:100%; padding:0.5rem; background:#121215; border:1px solid var(--line); border-radius:6px; color:#f5f1e8; font-size:0.85rem;">
+                  <small style="display:block; color:var(--text-muted); font-size:0.75rem; margin-top:0.25rem;">Provided by running <code>tailscale serve</code> on your laptop.</small>
+                </div>
+
+                <div id="pair-controls-container" style="margin-top: 0.75rem;">
+                  <div class="form-group">
+                    <label for="pairing-code-input" style="display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;">One-Time Pairing Code</label>
+                    <input type="text" id="pairing-code-input" class="settings-input" placeholder="e.g. 749218" maxlength="8" autocomplete="off" inputmode="numeric" style="width:100%; padding:0.5rem; background:#000000; border:1px solid var(--border); border-radius:6px; color:#fff; font-size:1.1rem; letter-spacing:2px; font-weight:bold;">
+                    <small style="display:block; color:var(--text-muted); font-size:0.75rem; margin-top:0.25rem;">Run <code>python -m app.cli pair</code> on your laptop to generate a 5-minute code.</small>
+                  </div>
+                  <button id="pair-submit-btn" class="btn-primary" style="width:100%; margin-top:0.75rem; padding:0.6rem; font-weight:bold; cursor:pointer;">Connect &amp; Pair</button>
+                </div>
+
+                <div id="paired-status-container" style="display: none; margin-top: 0.75rem; padding: 0.75rem; background: rgba(34, 197, 94, 0.1); border: 1px solid rgba(34, 197, 94, 0.3); border-radius: 6px;">
+                  <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem;">
+                    <span class="status-dot online" style="background:#22c55e; width:8px; height:8px; border-radius:50%; display:inline-block;"></span>
+                    <strong style="color: #4ade80; font-size: 0.85rem;">Paired &amp; Active</strong>
+                  </div>
+                  <p style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 0.75rem;">Session token held in volatile memory only. Never stored in localStorage.</p>
+                  <button id="disconnect-btn" class="btn-secondary" style="width:100%; padding:0.5rem; background:#ef4444; color:#fff; border:none; border-radius:4px; font-weight:bold; cursor:pointer;">Disconnect &amp; Revoke Token</button>
+                </div>
+
+                <!-- Visible only when opened locally on the laptop -->
+                <div id="local-pair-helper" style="display: none; margin-top: 1rem; border-top: 1px dashed var(--border); padding-top: 0.75rem;">
+                  <button id="generate-pairing-code-btn" class="btn-secondary" style="width:100%; padding:0.5rem; font-size:0.85rem;">Generate Laptop Pairing Code</button>
+                  <div id="generated-code-display" style="display: none; margin-top: 0.5rem; padding: 0.5rem; background: #000000; border-radius: 6px; text-align: center;">
+                    <span style="font-size: 0.8rem; color: var(--text-muted);">Pairing Code:</span>
+                    <div id="displayed-code" style="font-size: 1.4rem; font-weight: bold; letter-spacing: 3px; color: var(--accent); margin: 0.25rem 0;">-</div>
+                    <small style="color: var(--text-muted); font-size: 0.7rem;">Valid for 5 minutes (in-memory only)</small>
+                  </div>
+                </div>
+              </section>
+
+              <section class="settings-section">
+                <h3>Command History Privacy</h3>
+                <label class="setting-toggle">
+                  <input type="checkbox" id="opt-in-history-toggle">
+                  <span class="toggle-label">Save local command history on this device</span>
+                </label>
+                <p class="settings-subtext">Off by default. When enabled, commands are saved only in your browser's local storage. Never stores credentials, keys, or passwords.</p>
+                <button id="clear-history-btn" class="btn-secondary">Clear Local Command History</button>
+              </section>
+
+              <section class="settings-section">
+                <h3>Your data — export, backup &amp; delete</h3>
+                <p class="settings-subtext">Your notes, reminders and memories. Exports and backups never include secrets, API keys or credentials.</p>
+
+                <h4 style="font-size:0.85rem; margin:0 0 6px;">Export</h4>
+                <p class="settings-subtext">Download a copy of your data as a JSON file.</p>
+                <button id="data-export-btn" class="btn-secondary" style="width:100%; padding:0.5rem; cursor:pointer;">Export my data</button>
+                <p id="data-export-status" class="key-status"></p>
+
+                <h4 style="font-size:0.85rem; margin:14px 0 6px;">Backups</h4>
+                <p class="settings-subtext">Backups are stored on the server in local mode. In cloud mode your data lives in the database, so server backups are not available — use Export above to keep a copy instead.</p>
+                <div class="form-group">
+                  <label for="data-backup-name-input" style="display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;">Backup name (optional)</label>
+                  <input type="text" id="data-backup-name-input" class="settings-input" placeholder="e.g. before-cleanup" autocomplete="off" spellcheck="false" maxlength="50" style="width:100%; padding:0.5rem; background:#121215; border:1px solid var(--line); border-radius:6px; color:#f5f1e8; font-size:0.85rem;">
+                </div>
+                <button id="data-backup-btn" class="btn-secondary" style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer;">Create backup</button>
+                <p id="data-backup-status" class="key-status"></p>
+                <div style="display:flex; align-items:center; justify-content:space-between; margin-top:10px;">
+                  <span style="font-size:0.85rem; font-weight:600;">Saved backups</span>
+                  <button id="data-backups-refresh-btn" class="btn-secondary" style="padding:0.3rem 0.7rem; min-height:0; font-size:0.78rem;">Refresh</button>
+                </div>
+                <p id="data-backups-status" class="key-status"></p>
+                <div id="data-backups-list" class="actions-list"></div>
+                <p id="data-restore-status" class="key-status"></p>
+
+                <h4 style="font-size:0.85rem; margin:14px 0 6px;">Delete all my data</h4>
+                <p class="settings-subtext">Permanently deletes your notes, reminders, memories and screenshots. Your Gemini key, Google sign-in and connected apps are kept. This cannot be undone.</p>
+                <div class="form-group">
+                  <label for="data-clear-confirm-input" style="display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;">Type DELETE ALL DATA to confirm</label>
+                  <input type="text" id="data-clear-confirm-input" class="settings-input" placeholder="DELETE ALL DATA" autocomplete="off" spellcheck="false" style="width:100%; padding:0.5rem; background:#121215; border:1px solid var(--line); border-radius:6px; color:#f5f1e8; font-size:0.85rem;">
+                </div>
+                <button id="data-clear-btn" class="btn-secondary" disabled style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer; color:#f87171; border-color:rgba(239,68,68,0.5);">Delete all my data</button>
+                <p id="data-clear-status" class="key-status"></p>
+              </section>
+
+              <section class="settings-section">
+                <h3>Voice &amp; Audio (Push-to-Talk)</h3>
+                <label class="setting-toggle">
+                  <input type="checkbox" id="tts-toggle">
+                  <span class="toggle-label">Speak assistant replies aloud (TTS)</span>
+                </label>
+                <p class="settings-subtext">Speech recognition runs on-device using your browser's Web Speech API. Raw audio is never sent to the server or Gemini.</p>
+              </section>
+
+              <section class="settings-section">
+                <h3>System Details</h3>
+                <div id="system-metadata" class="system-metadata">
+                  <div><span>Version:</span> <strong id="sys-version">-</strong></div>
+                  <div><span>Platform:</span> <strong id="sys-platform">-</strong></div>
+                  <div><span>Gemini Configured:</span> <strong id="sys-gemini">-</strong></div>
+                  <div><span>Google OAuth:</span> <strong id="sys-google">-</strong></div>
+                  <div><span>Active Tools:</span> <strong id="sys-tools-count">-</strong></div>
+                </div>
+              </section>
+            </div>
+          </section>
         </div>
 
-        <!-- Visible only when opened locally on the laptop -->
-        <div id="local-pair-helper" style="display: none; margin-top: 1rem; border-top: 1px dashed var(--border); padding-top: 0.75rem;">
-          <button id="generate-pairing-code-btn" class="btn-secondary" style="width:100%; padding:0.5rem; font-size:0.85rem;">Generate Laptop Pairing Code</button>
-          <div id="generated-code-display" style="display: none; margin-top: 0.5rem; padding: 0.5rem; background: #000000; border-radius: 6px; text-align: center;">
-            <span style="font-size: 0.8rem; color: var(--text-muted);">Pairing Code:</span>
-            <div id="displayed-code" style="font-size: 1.4rem; font-weight: bold; letter-spacing: 3px; color: var(--accent); margin: 0.25rem 0;">-</div>
-            <small style="color: var(--text-muted); font-size: 0.7rem;">Valid for 5 minutes (in-memory only)</small>
+        <!-- Bottom Command Input Bar (Chat view only) -->
+        <footer class="app-footer" id="app-footer">
+          <div class="input-row">
+            <!-- Push-to-Talk Voice Button -->
+            <button id="voice-btn" class="touch-btn voice-btn" title="Push to talk (hold or tap to record)" aria-label="Voice input">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z"/><path d="M19 10v2a7 7 0 01-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+            </button>
+
+            <!-- Command Input Textarea -->
+            <div class="input-field-wrapper">
+              <textarea
+                id="command-input"
+                class="command-input"
+                placeholder="Type a command or question..."
+                rows="1"
+                maxlength="4096"
+                aria-label="Command Input"
+              ></textarea>
+            </div>
+
+            <!-- Touch-Friendly Send Button -->
+            <button id="send-btn" class="touch-btn send-btn" title="Send Command" aria-label="Send">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+            </button>
           </div>
-        </div>
-      </section>
 
-      <section class="settings-section">
-        <h3>Command History Privacy</h3>
-        <label class="setting-toggle">
-          <input type="checkbox" id="opt-in-history-toggle">
-          <span class="toggle-label">Save local command history on this device</span>
-        </label>
-        <p class="settings-subtext">Off by default. When enabled, commands are saved only in your browser's local storage. Never stores credentials, keys, or passwords.</p>
-        <button id="clear-history-btn" class="btn-secondary">Clear Local Command History</button>
-      </section>
-
-      <section class="settings-section">
-        <h3>Your data — export, backup &amp; delete</h3>
-        <p class="settings-subtext">Your notes, reminders and memories. Exports and backups never include secrets, API keys or credentials.</p>
-
-        <h4 style="font-size:0.85rem; margin:0 0 6px;">Export</h4>
-        <p class="settings-subtext">Download a copy of your data as a JSON file.</p>
-        <button id="data-export-btn" class="btn-secondary" style="width:100%; padding:0.5rem; cursor:pointer;">Export my data</button>
-        <p id="data-export-status" class="key-status"></p>
-
-        <h4 style="font-size:0.85rem; margin:14px 0 6px;">Backups</h4>
-        <p class="settings-subtext">Backups are stored on the server in local mode. In cloud mode your data lives in the database, so server backups are not available — use Export above to keep a copy instead.</p>
-        <div class="form-group">
-          <label for="data-backup-name-input" style="display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;">Backup name (optional)</label>
-          <input type="text" id="data-backup-name-input" class="settings-input" placeholder="e.g. before-cleanup" autocomplete="off" spellcheck="false" maxlength="50" style="width:100%; padding:0.5rem; background:#121215; border:1px solid var(--line); border-radius:6px; color:#f5f1e8; font-size:0.85rem;">
-        </div>
-        <button id="data-backup-btn" class="btn-secondary" style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer;">Create backup</button>
-        <p id="data-backup-status" class="key-status"></p>
-        <div style="display:flex; align-items:center; justify-content:space-between; margin-top:10px;">
-          <span style="font-size:0.85rem; font-weight:600;">Saved backups</span>
-          <button id="data-backups-refresh-btn" class="btn-secondary" style="padding:0.3rem 0.7rem; min-height:0; font-size:0.78rem;">Refresh</button>
-        </div>
-        <p id="data-backups-status" class="key-status"></p>
-        <div id="data-backups-list" class="actions-list"></div>
-        <p id="data-restore-status" class="key-status"></p>
-
-        <h4 style="font-size:0.85rem; margin:14px 0 6px;">Delete all my data</h4>
-        <p class="settings-subtext">Permanently deletes your notes, reminders, memories and screenshots. Your Gemini key, Google sign-in and connected apps are kept. This cannot be undone.</p>
-        <div class="form-group">
-          <label for="data-clear-confirm-input" style="display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;">Type DELETE ALL DATA to confirm</label>
-          <input type="text" id="data-clear-confirm-input" class="settings-input" placeholder="DELETE ALL DATA" autocomplete="off" spellcheck="false" style="width:100%; padding:0.5rem; background:#121215; border:1px solid var(--line); border-radius:6px; color:#f5f1e8; font-size:0.85rem;">
-        </div>
-        <button id="data-clear-btn" class="btn-secondary" disabled style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer; color:#f87171; border-color:rgba(239,68,68,0.5);">Delete all my data</button>
-        <p id="data-clear-status" class="key-status"></p>
-      </section>
-
-      <section class="settings-section">
-        <h3>Voice & Audio (Push-to-Talk)</h3>
-        <label class="setting-toggle">
-          <input type="checkbox" id="tts-toggle">
-          <span class="toggle-label">Speak assistant replies aloud (TTS)</span>
-        </label>
-        <p class="settings-subtext">Speech recognition runs on-device using your browser's Web Speech API. Raw audio is never sent to the server or Gemini.</p>
-      </section>
-
-      <section class="settings-section">
-        <h3>System Details</h3>
-        <div id="system-metadata" class="system-metadata">
-          <div><span>Version:</span> <strong id="sys-version">-</strong></div>
-          <div><span>Platform:</span> <strong id="sys-platform">-</strong></div>
-          <div><span>Gemini Configured:</span> <strong id="sys-gemini">-</strong></div>
-          <div><span>Google OAuth:</span> <strong id="sys-google">-</strong></div>
-          <div><span>Active Tools:</span> <strong id="sys-tools-count">-</strong></div>
-        </div>
-      </section>
+          <!-- Quick Command Chips -->
+          <div class="quick-chips-scroll">
+            <button class="chip" data-cmd="What is the system status?">System Status</button>
+            <button class="chip" data-cmd="Give me my daily briefing.">Daily Briefing</button>
+            <button class="chip" data-cmd="List my upcoming reminders.">Reminders</button>
+            <button class="chip" data-cmd="List my recent notes.">Recent Notes</button>
+            <button class="chip" data-cmd="Show my most recent note and summarize it.">Summarize Latest Note</button>
+          </div>
+        </footer>
+      </div>
     </div>
-  </aside>
 
-  <!-- Backdrop overlay for drawers -->
-  <div id="drawer-backdrop" class="drawer-backdrop" style="display: none;"></div>
+    <!-- Backdrop overlay for the sidebar drawer (mobile) -->
+    <div id="drawer-backdrop" class="drawer-backdrop" style="display: none;"></div>
 
-  <!-- Guided setup wizard: one step at a time. Shown until the user is
-       signed in AND has a Gemini key; never shown once setup is complete.
-       Closable/skippable — the static onboarding banner is the fallback
-       when it is dismissed, never shown at the same time. -->
-  <div id="setup-wizard" class="wizard-overlay" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="wizard-title">
-    <div class="wizard-card">
-      <button id="wizard-close-btn" class="wizard-close" aria-label="Close setup">&times;</button>
-      <p class="eyebrow"><span class="eyebrow-num" id="wizard-eyebrow-num">01</span> &nbsp;<span id="wizard-eyebrow">Step 1 of 3</span></p>
-      <div id="wizard-step-1" class="wizard-step">
-        <h2 id="wizard-title">Sign in with Google</h2>
-        <p>One account, every device. Your chats, notes and reminders follow you — nothing lives on this device alone.</p>
-        <button id="wizard-signin-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; border-radius:999px; cursor:pointer;">Sign in with Google</button>
-        <button class="wizard-skip" data-wizard-dismiss>Skip for now</button>
-      </div>
-      <div id="wizard-step-2" class="wizard-step" style="display: none;">
-        <h2>Add your free Gemini key</h2>
-        <p>Jarvis uses <strong>your own</strong> free Gemini key — there is no shared key and no bill for anyone else. Your key is encrypted on the server and never shown again after saving.</p>
-        <ol class="wizard-steps-list">
-          <li>Open <a href="https://aistudio.google.com/" target="_blank" rel="noopener">Google AI Studio</a> and tap <strong>Get API key</strong>.</li>
-          <li>Copy the key (it starts with <code>AIza</code> or <code>AQ.</code>).</li>
-          <li>Paste it below and tap <strong>Save key</strong>.</li>
-        </ol>
-        <input type="password" id="wizard-key-input" class="settings-input" placeholder="AIza… or AQ.…" autocomplete="off" spellcheck="false">
-        <button id="wizard-save-key-btn" class="btn-primary" style="width:100%; margin-top:0.75rem; padding:0.6rem; border:none; border-radius:999px; cursor:pointer;">Save key</button>
-        <p id="wizard-key-message" class="key-status"></p>
-        <button class="wizard-skip" data-wizard-dismiss>Skip for now</button>
-      </div>
-      <div id="wizard-step-done" class="wizard-step" style="display: none;">
-        <h2>You're good to start</h2>
-        <p>You're signed in and your key is saved. Ask anything — your chats, notes and reminders stay in sync on every device.</p>
-        <button id="wizard-ok-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; border-radius:999px; cursor:pointer;">OK — start chatting</button>
+    <!-- Guided setup wizard: one step at a time. Shown until the user is
+         signed in AND has a Gemini key; never shown once setup is complete.
+         Closable/skippable — the static onboarding banner is the fallback
+         when it is dismissed, never shown at the same time. -->
+    <div id="setup-wizard" class="wizard-overlay" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="wizard-title">
+      <div class="wizard-card">
+        <button id="wizard-close-btn" class="wizard-close" aria-label="Close setup">&times;</button>
+        <p class="eyebrow"><span class="eyebrow-num" id="wizard-eyebrow-num">01</span> &nbsp;<span id="wizard-eyebrow">Step 1 of 3</span></p>
+        <div id="wizard-step-1" class="wizard-step">
+          <h2 id="wizard-title">Sign in with Google</h2>
+          <p>One account, every device. Your chats, notes and reminders follow you — nothing lives on this device alone.</p>
+          <button id="wizard-signin-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; cursor:pointer;">Sign in with Google</button>
+          <button class="wizard-skip" data-wizard-dismiss>Skip for now</button>
+        </div>
+        <div id="wizard-step-2" class="wizard-step" style="display: none;">
+          <h2>Add your free Gemini key</h2>
+          <p>Jarvis uses <strong>your own</strong> free Gemini key — there is no shared key and no bill for anyone else. Your key is encrypted on the server and never shown again after saving.</p>
+          <ol class="wizard-steps-list">
+            <li>Open <a href="https://aistudio.google.com/" target="_blank" rel="noopener">Google AI Studio</a> and tap <strong>Get API key</strong>.</li>
+            <li>Copy the key (it starts with <code>AIza</code> or <code>AQ.</code>).</li>
+            <li>Paste it below and tap <strong>Save key</strong>.</li>
+          </ol>
+          <input type="password" id="wizard-key-input" class="settings-input" placeholder="AIza… or AQ.…" autocomplete="off" spellcheck="false">
+          <button id="wizard-save-key-btn" class="btn-primary" style="width:100%; margin-top:0.75rem; padding:0.6rem; border:none; cursor:pointer;">Save key</button>
+          <p id="wizard-key-message" class="key-status"></p>
+          <button class="wizard-skip" data-wizard-dismiss>Skip for now</button>
+        </div>
+        <div id="wizard-step-done" class="wizard-step" style="display: none;">
+          <h2>You're good to start</h2>
+          <p>You're signed in and your key is saved. Ask anything — your chats, notes and reminders stay in sync on every device.</p>
+          <button id="wizard-ok-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; cursor:pointer;">OK — start chatting</button>
+        </div>
       </div>
     </div>
   </div>

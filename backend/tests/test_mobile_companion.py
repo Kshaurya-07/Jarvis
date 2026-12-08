@@ -24,9 +24,19 @@ def test_mobile_companion_served(client):
     assert 'id="send-btn"' in html
     assert 'id="stop-btn"' in html
     assert 'id="chat-stream"' in html
-    assert 'id="actions-drawer"' in html
-    assert 'id="settings-drawer"' in html
     assert 'id="voice-btn"' in html
+
+    # Sidebar navigation + SPA views (modern redesign)
+    assert 'id="sidebar"' in html
+    assert 'id="menu-btn"' in html
+    assert 'id="sidebar-back-btn"' in html
+    for nav_id in ("nav-chat", "nav-ideas", "nav-library", "nav-connectors", "nav-activity", "nav-settings"):
+        assert f'id="{nav_id}"' in html
+    for view_id in ("view-chat", "view-ideas", "view-library", "view-connectors", "view-activity", "view-settings"):
+        assert f'id="{view_id}"' in html
+    # Piece 1 has no Devices nav item or view (Devices is piece 3).
+    assert 'id="nav-devices"' not in html
+    assert 'id="view-devices"' not in html
 
 
 def test_mobile_manifest_served(client):
@@ -50,7 +60,7 @@ def test_mobile_service_worker_served(client):
     sw_code = res.text
 
     # Caches app shell
-    assert "jarvis-mobile-v2" in sw_code
+    assert "jarvis-mobile-v3" in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -194,3 +204,93 @@ def test_companion_chat_shows_friendly_message_on_504():
     assert "response.status === 504" in app_js
     # A fetch that never gets a response maps to the same friendly message.
     assert 'err.name === "TypeError"' in app_js
+
+
+def test_mobile_sidebar_views_content(client):
+    """Verify the six sidebar views exist with their real (non-invented) content."""
+    res = client.get("/mobile/")
+    assert res.status_code == 200
+    html = res.text
+
+    # Ideas: prompt launcher from real data (empty state is JS-rendered;
+    # its copy is asserted in test_mobile_js_sidebar_routing_and_views).
+    assert 'id="ideas-list"' in html
+    assert 'id="ideas-status"' in html
+    assert "Suggested next steps" in html
+
+    # Library: Notes / Memories / Reminders tabs + honest notes fallback.
+    assert 'id="library-tab-notes"' in html
+    assert 'id="library-tab-memories"' in html
+    assert 'id="library-tab-reminders"' in html
+    assert 'id="notes-list"' in html
+    assert 'id="memories-list"' in html
+    assert 'id="reminders-list"' in html
+    assert 'id="notes-fallback-btn"' in html
+
+    # Connectors catalog: Gmail + Calendar available, one nameless
+    # "Coming soon" card, no invented service names.
+    assert 'id="connector-gmail-state"' in html
+    assert 'id="connector-calendar-state"' in html
+    assert "More connectors" in html
+    assert "Coming soon" in html
+    assert "Gmail and Calendar are the only connectors available right now." in html
+    assert "Gmail and Calendar share one Google connection" in html
+
+    # Activity: pending confirmations on top, then the audit list.
+    assert 'id="pending-confirmations-list"' in html
+    assert "Waiting for approval" in html
+    assert 'id="actions-list"' in html
+
+    # Non-chat views offer "Ask Jarvis about this" (switches to Chat).
+    assert "Ask Jarvis about this" in html
+    # Footer input bar is Chat-only (hidden on other views by showView).
+    assert 'id="app-footer"' in html
+
+
+def test_mobile_js_sidebar_routing_and_views(client):
+    """Verify the Companion JS implements sidebar SPA routing + view loaders."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    # SPA routing: showView + hash deep links, footer Chat-only.
+    assert "function showView" in js
+    assert "hashchange" in js
+    assert "/api/reminders" in js
+    assert "/api/memories" in js
+    assert "/api/notes?limit=50" in js
+    assert "/api/notes/search?q=" in js
+    assert "/api/confirm/pending" in js
+    # Ideas is a prompt launcher (real chat commands), not an ideas engine.
+    assert "Give me my daily briefing." in js
+    assert "Sign in to see suggestions based on your reminders and notes." in js
+    # Retired drawers are gone; the sidebar owns navigation now.
+    assert "actions-drawer" not in js
+    assert "settings-drawer" not in js
+    # Removed desktop-only clutter stays removed.
+    assert "cursor-glow" not in js
+    assert "is-tilting" not in js
+
+
+def test_mobile_css_modern_tokens(client):
+    """Verify the redesigned CSS uses the landing-inspired flat tokens."""
+    res = client.get("/mobile/style.css")
+    assert res.status_code == 200
+    css = res.text
+
+    # Landing tokens: pure black, card, accent, subtle/medium borders.
+    assert "--bg-card: rgba(10, 10, 14" in css
+    assert "--border-subtle: rgba(242, 237, 228, 0.08)" in css
+    assert "--border-medium: rgba(242, 237, 228, 0.16)" in css
+    assert "--radius-sm: 4px" in css
+    assert "--radius-md: 8px" in css
+    # Flat header/footer (no gradient/blur), sidebar shell, mobile drawer.
+    assert "#sidebar" in css
+    assert ".sidebar-item" in css
+    assert "max-width: 1023px" in css
+    assert "linear-gradient" not in css
+    assert "backdrop-filter" not in css
+    # Status colours: amber permission, green ok, purple in-development.
+    assert "#e8b339" in css
+    assert "#39e87b" in css
+    assert "#a78bfa" in css
