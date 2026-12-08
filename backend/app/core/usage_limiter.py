@@ -52,16 +52,19 @@ class UsageLimiter:
     def check(self, user: Optional[UserIdentity] = None, kind: str = "gemini") -> None:
         """Raise 429 if the user is over either cap for this kind.
 
-        One store query for both windows (``count_usage_both``): the
-        check runs before the model call, so two separate COUNT queries
-        would be two Neon connections on a cold chat.
+        One store query for both windows (``count_usage_both``) — or, when
+        Upstash Redis is configured, one Redis read for both counters.
+        Redis is only a fast path: on first miss the counters are seeded
+        from Postgres, and any Redis failure falls back to Postgres.
         """
         u = resolve_user(user)
         store = get_user_store()
         now = time.time()
         per_hour, per_day = self._caps_for(kind)
         label = self._label(kind)
-        hour_count, day_count = store.count_usage_both(u, kind, now - 3600, now - 86400)
+        hour_count, day_count = self._redis_counts(u, kind, store, now)
+        if hour_count is None or day_count is None:
+            hour_count, day_count = store.count_usage_both(u, kind, now - 3600, now - 86400)
         if hour_count >= per_hour:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -88,9 +91,40 @@ class UsageLimiter:
                 headers={"Retry-After": "86400"},
             )
 
+    def _redis_counts(self, user: UserIdentity, kind: str, store, now: float):
+        """(hour, day) from Redis, or (None, None) to use Postgres.
+
+        On first miss the counters are seeded from the Postgres counts,
+        so the guard is never weaker than Postgres. Any Redis error
+        returns (None, None) — fail-open to Postgres, never to unlimited.
+        """
+        from app.core import redis_cache
+
+        if not redis_cache.is_configured():
+            return (None, None)
+        hour_count, day_count = redis_cache.get_usage_counts(user.namespace, kind)
+        if hour_count is not None and day_count is not None:
+            return (hour_count, day_count)
+        try:
+            hour_count, day_count = store.count_usage_both(user, kind, now - 3600, now - 86400)
+        except Exception:
+            return (None, None)
+        redis_cache.seed_usage_counters(user.namespace, kind, hour_count, day_count)
+        return (hour_count, day_count)
+
     def record(self, user: Optional[UserIdentity] = None, kind: str = "gemini") -> None:
-        """Record one (successful) call for this user/kind."""
-        get_user_store().record_usage(resolve_user(user), kind)
+        """Record one (successful) call for this user/kind.
+
+        Postgres stays the durable record; when Redis is configured the
+        fast counters are incremented too (best-effort — a Redis failure
+        here never breaks the call, the Postgres row is already written).
+        """
+        u = resolve_user(user)
+        get_user_store().record_usage(u, kind)
+        from app.core import redis_cache
+
+        if redis_cache.is_configured():
+            redis_cache.record_usage_counters(u.namespace, kind)
 
     def check_and_record(self, user: Optional[UserIdentity] = None, kind: str = "gemini") -> None:
         """Raise 429 if the user is over either cap, else record one call."""

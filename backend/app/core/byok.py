@@ -117,19 +117,47 @@ def store_user_key(user: Optional[UserIdentity], api_key: str) -> Dict[str, Any]
     validate_key_format(api_key)
     encrypted = _fernet().encrypt(api_key.strip().encode("utf-8"))
     get_user_store().save_key(u, encrypted, _hint(api_key.strip()))
+    # Warm the cache with the new encrypted blob (never the raw key).
+    from app.core import redis_cache
+
+    redis_cache.set_key_blob(u.namespace, encrypted)
     app_logger.info("Stored an encrypted Gemini key for user namespace %s.", u.namespace)
     return {"has_key": True, "hint": _hint(api_key.strip()), "valid": None}
 
 
 def load_user_key(user: Optional[UserIdentity] = None) -> Optional[str]:
-    """Decrypt and return a user's Gemini key, or None if none/corrupt."""
+    """Decrypt and return a user's Gemini key, or None if none/corrupt.
+
+    Redis (when configured) holds the encrypted blob ONLY — the raw key
+    is never cached, never in a URL, never logged. On a cache miss the
+    blob is read from the store and the cache is populated, so a warm
+    chat avoids the Neon round-trip for the key lookup. A cached blob
+    that fails to decrypt falls back to the store once (stale cache).
+    """
+    from app.core import redis_cache
+
     u = resolve_user(user)
-    encrypted = get_user_store().load_key(u)
+    encrypted = redis_cache.get_key_blob(u.namespace)
+    from_cache = encrypted is not None
+    if encrypted is None:
+        encrypted = get_user_store().load_key(u)
+        if encrypted:
+            redis_cache.set_key_blob(u.namespace, encrypted)
     if not encrypted:
         return None
     try:
         return _fernet().decrypt(encrypted).decode("utf-8")
     except Exception:
+        if from_cache:
+            # Stale/corrupt cache entry: re-read from the store once.
+            redis_cache.delete_key_blob(u.namespace)
+            encrypted = get_user_store().load_key(u)
+            if encrypted:
+                redis_cache.set_key_blob(u.namespace, encrypted)
+                try:
+                    return _fernet().decrypt(encrypted).decode("utf-8")
+                except Exception:
+                    pass
         app_logger.warning("Stored Gemini key for user namespace %s could not be decrypted.", u.namespace)
         return None
 
@@ -152,7 +180,12 @@ def key_status(user: Optional[UserIdentity] = None) -> Dict[str, Any]:
 
 
 def delete_user_key(user: Optional[UserIdentity] = None) -> bool:
-    return get_user_store().delete_key(resolve_user(user))
+    u = resolve_user(user)
+    # Invalidate the cached blob so a deleted key can never be re-read.
+    from app.core import redis_cache
+
+    redis_cache.delete_key_blob(u.namespace)
+    return get_user_store().delete_key(u)
 
 
 def validate_user_key(user: Optional[UserIdentity] = None) -> Dict[str, Any]:

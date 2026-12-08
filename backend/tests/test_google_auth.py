@@ -49,14 +49,25 @@ def test_google_auth_url_generation_success(monkeypatch):
     assert f"state={state}" in url
     assert "access_type=offline" in url
     assert "prompt=consent" in url
-    # Scopes must be strictly read-only
+    # Scopes must be strictly read-only (Piece 4: Gmail/Calendar first,
+    # then the Workspace read-only scopes, in settings order)
     assert "gmail.readonly" in url
     assert "calendar.readonly" in url
+    assert "drive.readonly" in url
+    assert "documents.readonly" in url
+    assert "spreadsheets.readonly" in url
+    assert "presentations.readonly" in url
+    assert "contacts.readonly" in url
+    assert "tasks.readonly" in url
+    assert "forms.body.readonly" in url
+    assert "forms.responses.readonly" in url
     # No write scopes!
     assert "gmail.send" not in url
     assert "gmail.compose" not in url
     assert "gmail.modify" not in url
     assert "calendar.events" not in url or "calendar.readonly" in url
+    assert "drive.file" not in url or "drive.readonly" in url
+    assert "/auth/drive" not in url
 
 
 def test_state_validation_and_expiration(monkeypatch):
@@ -244,7 +255,10 @@ def test_google_auth_api_routes(client, monkeypatch):
     data = res.json()
     assert "auth_url" in data
     assert "state" in data
-    assert len(data["scopes"]) == 2
+    assert len(data["scopes"]) == 10
+    assert data["scopes"] == settings.GOOGLE_OAUTH_SCOPES
+    assert data["scopes"][0].endswith("gmail.readonly")
+    assert data["scopes"][1].endswith("calendar.readonly")
 
     # 2. Status endpoint
     with patch("keyring.get_password", return_value=None):

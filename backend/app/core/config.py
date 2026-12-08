@@ -115,6 +115,18 @@ class Settings(BaseSettings):
     MAX_SEARCH_RESULTS: int = 5
     MAX_SEARCH_QUERY_LENGTH: int = 200
 
+    # Upstash Redis (optional, chat-timeout work 2026-12-09) -------------
+    # Serverless cache in front of Neon Postgres for the chat hot path:
+    # the encrypted BYOK key blob (already Fernet-encrypted at rest — a
+    # raw key NEVER goes in Redis) and the per-user usage counters. Both
+    # env vars must be set or Redis is dormant and everything behaves
+    # exactly as before (Postgres only). Same vars as StorageVault's
+    # Upstash setup, but a SEPARATE database/token for Jarvis — never
+    # reuse another project's token. If Redis is down or slow, every call
+    # fails open to Postgres; a Redis outage never breaks chat.
+    UPSTASH_REDIS_REST_URL: Optional[str] = None
+    UPSTASH_REDIS_REST_TOKEN: Optional[str] = None
+
     # Google OAuth & Integrations (Phase 6 - Read-Only Gmail & Calendar)
     GOOGLE_CLIENT_ID: Optional[str] = None
     GOOGLE_CLIENT_SECRET: Optional[str] = None
@@ -124,6 +136,17 @@ class Settings(BaseSettings):
     GOOGLE_OAUTH_SCOPES: list[str] = [
         "https://www.googleapis.com/auth/gmail.readonly",
         "https://www.googleapis.com/auth/calendar.readonly",
+        # Piece 4: Google Workspace read-only scopes. The existing two
+        # stay first and in order. All scopes are read-only; existing
+        # users must re-connect once to grant the new ones.
+        "https://www.googleapis.com/auth/drive.readonly",
+        "https://www.googleapis.com/auth/documents.readonly",
+        "https://www.googleapis.com/auth/spreadsheets.readonly",
+        "https://www.googleapis.com/auth/presentations.readonly",
+        "https://www.googleapis.com/auth/contacts.readonly",
+        "https://www.googleapis.com/auth/tasks.readonly",
+        "https://www.googleapis.com/auth/forms.body.readonly",
+        "https://www.googleapis.com/auth/forms.responses.readonly",
     ]
     MAX_GMAIL_RESULTS: int = 10
     MAX_CALENDAR_RESULTS: int = 25
