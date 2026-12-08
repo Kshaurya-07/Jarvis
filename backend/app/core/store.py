@@ -601,8 +601,11 @@ class PostgresUserStore(UserStore):
         psycopg return TEXT columns as bytes. Decoding here keeps every
         caller working with plain strings either way.
         """
+        # BYTEA columns holding Fernet ciphertext must stay bytes: decoding
+        # them to str would break decryption (and bytes(str) raises). The
+        # BYOK key column and the Google-token payload column are the two.
         return {
-            k: (v.decode("utf-8", "replace") if isinstance(v, bytes) and k != "encrypted_key" else v)
+            k: (v.decode("utf-8", "replace") if isinstance(v, bytes) and k not in ("encrypted_key", "encrypted_payload") else v)
             for k, v in row.items()
         }
 

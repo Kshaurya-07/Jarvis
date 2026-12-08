@@ -110,6 +110,28 @@ def _state_cookie(res) -> dict:
 
 # --- token store: encryption + isolation ---
 
+def test_decode_row_keeps_encrypted_payload_bytes():
+    """Regression: Postgres _decode_row must not decode the token BYTEA.
+
+    It decodes every bytes value to str except the Fernet-ciphertext
+    columns. If encrypted_payload were decoded, load_google_tokens would
+    get a str, bytes(str) would raise TypeError, and every token read in
+    production (status / Gmail / Calendar) would 500. No live DB needed:
+    _decode_row is a pure function.
+    """
+    from app.core.store import PostgresUserStore
+
+    row = PostgresUserStore._decode_row({
+        "user_ns": "user_abc",
+        "encrypted_payload": b"gAAAAABloremipsum",
+        "encrypted_key": b"gAAAAABkeybytes",
+        "account_email": b"a@gmail.com",
+    })
+    assert isinstance(row["encrypted_payload"], bytes)
+    assert row["encrypted_payload"] == b"gAAAAABloremipsum"
+    assert isinstance(row["encrypted_key"], bytes)
+    assert row["account_email"] == "a@gmail.com"
+
 def test_google_tokens_encrypted_at_rest(cloud):
     save_google_tokens(USER_A, dict(PAYLOAD_A))
     raw = user_paths(USER_A).google_tokens_file.read_bytes()
