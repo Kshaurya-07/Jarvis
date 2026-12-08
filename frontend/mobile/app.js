@@ -227,9 +227,6 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!resp.ok) return;
       meState = await resp.json();
       meResolved = true;
-      // A fresh sign-in clears any earlier "skip setup" dismissal, so the
-      // step-2 (add key) wizard can still reach a user who skipped step 1.
-      if (meState.authenticated) safeLocalRemove(WIZARD_DISMISSED_KEY);
       if (accountSignedOut) accountSignedOut.style.display = meState.authenticated ? "none" : "block";
       if (accountSignedIn) accountSignedIn.style.display = meState.authenticated ? "block" : "none";
       if (accountEmailEl && meState.email) accountEmailEl.textContent = meState.email;
@@ -298,40 +295,56 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!resp.ok) throw new Error(friendlyDetail(data.detail, "Couldn't save that key — please try again."));
   }
 
-  // --- Guided setup wizard: one popup step at a time. ---
+  // --- Guided setup wizard: three steps, one popup at a time. ---
+  // Step 1 (Gmail connection) and Step 2 (Gemini key) are necessary to
+  // run Jarvis — they have no skip. Step 3 (Connectors) is optional and
+  // can be skipped. Never shown on localhost (local owners need no cloud
+  // onboarding) and never once the Connectors step has been seen.
   const wizardOverlay = document.getElementById("setup-wizard");
   const wizardStep1 = document.getElementById("wizard-step-1");
   const wizardStep2 = document.getElementById("wizard-step-2");
-  const wizardStepDone = document.getElementById("wizard-step-done");
+  const wizardStep3 = document.getElementById("wizard-step-3");
   const wizardEyebrowNum = document.getElementById("wizard-eyebrow-num");
   const wizardEyebrow = document.getElementById("wizard-eyebrow");
   const wizardSigninBtn = document.getElementById("wizard-signin-btn");
   const wizardSaveKeyBtn = document.getElementById("wizard-save-key-btn");
   const wizardKeyInput = document.getElementById("wizard-key-input");
   const wizardKeyMessageEl = document.getElementById("wizard-key-message");
-  const wizardOkBtn = document.getElementById("wizard-ok-btn");
+  const wizardConnectorsBtn = document.getElementById("wizard-connectors-btn");
+  const wizardSkipConnectorsBtn = document.getElementById("wizard-skip-connectors-btn");
   const wizardCloseBtn = document.getElementById("wizard-close-btn");
-  const WIZARD_DISMISSED_KEY = "jarvis_setup_dismissed";
+  const CONNECTORS_ONBOARDED_KEY = "jarvis_connectors_onboarded";
   let wizardVisible = false;
 
+  function connectorsOnboarded() {
+    try { return localStorage.getItem(CONNECTORS_ONBOARDED_KEY) === "1"; } catch (_) { return false; }
+  }
   function wizardWantedStep() {
-    if (meState.authenticated && meState.has_key) return 0; // done: never show
-    if (meState.authenticated) return 2;
-    return 1;
+    if (!meState.authenticated) return 1;
+    if (!meState.has_key) return 2;
+    if (!connectorsOnboarded()) return 3;
+    return 0; // setup complete and Connectors step seen: never show
   }
   function showWizardStep(n) {
     if (wizardStep1) wizardStep1.style.display = n === 1 ? "block" : "none";
     if (wizardStep2) wizardStep2.style.display = n === 2 ? "block" : "none";
-    if (wizardStepDone) wizardStepDone.style.display = n === 3 ? "block" : "none";
-    if (wizardEyebrowNum) wizardEyebrowNum.textContent = n === 3 ? "03" : ("0" + n);
+    if (wizardStep3) wizardStep3.style.display = n === 3 ? "block" : "none";
+    if (wizardEyebrowNum) wizardEyebrowNum.textContent = "0" + n;
     if (wizardEyebrow) wizardEyebrow.textContent = "Step " + n + " of 3";
+    // The X closes only the skippable step 3. Steps 1-2 are necessary
+    // to run Jarvis, so they have no close button in cloud mode.
+    if (wizardCloseBtn) wizardCloseBtn.style.display = n === 3 ? "" : "none";
   }
   function updateWizard() {
     if (!wizardOverlay) return;
+    // Local owners need no cloud onboarding.
+    if (isLocalhostHost) {
+      wizardVisible = false;
+      wizardOverlay.style.display = "none";
+      return;
+    }
     const step = wizardWantedStep();
-    let dismissed = false;
-    try { dismissed = localStorage.getItem(WIZARD_DISMISSED_KEY) === "1"; } catch (_) {}
-    if (step === 0 || dismissed) {
+    if (step === 0) {
       wizardVisible = false;
       wizardOverlay.style.display = "none";
       return;
@@ -340,8 +353,10 @@ document.addEventListener("DOMContentLoaded", () => {
     wizardOverlay.style.display = "flex";
     showWizardStep(step);
   }
-  function dismissWizard() {
-    safeLocalSet(WIZARD_DISMISSED_KEY, "1");
+  // Step 3 (Connectors) is the only skippable step: mark it seen and
+  // hide the wizard. Steps 1-2 have no path here — they are necessary.
+  function completeConnectorsStep() {
+    safeLocalSet(CONNECTORS_ONBOARDED_KEY, "1");
     wizardVisible = false;
     if (wizardOverlay) wizardOverlay.style.display = "none";
     syncSignInPrompts();
@@ -349,8 +364,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Single owner for every sign-in prompt: wizard, onboarding banner and
   // network notice are mutually exclusive, priority wizard > banner >
-  // notice. Exactly one shows at a time; after the wizard is dismissed
-  // only the banner shows (never notice + banner stacked).
+  // notice. Exactly one shows at a time. The wizard cannot be dismissed
+  // on steps 1-2 (necessary); the banner is the fallback when the wizard
+  // is not wanted (never notice + banner stacked).
   function syncSignInPrompts() {
     if (wizardVisible) {
       if (wizardOverlay) wizardOverlay.style.display = "flex";
@@ -359,8 +375,8 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
     if (wizardOverlay) wizardOverlay.style.display = "none";
-    // The static banner is the fallback when the wizard is dismissed or
-    // not wanted; it never shows once setup is complete or on localhost.
+    // The static banner is the fallback when the wizard is not wanted;
+    // it never shows once setup is complete or on localhost.
     const setupIncomplete = !(meState.authenticated && meState.has_key);
     const showBanner = setupIncomplete && !isLocalhostHost;
     if (onboardBanner) onboardBanner.style.display = showBanner ? "block" : "none";
@@ -370,16 +386,11 @@ document.addEventListener("DOMContentLoaded", () => {
     if (networkNotice) networkNotice.style.display = showNotice ? "flex" : "none";
   }
   if (wizardSigninBtn) wizardSigninBtn.addEventListener("click", goSignIn);
-  if (wizardCloseBtn) wizardCloseBtn.addEventListener("click", dismissWizard);
-  document.querySelectorAll("[data-wizard-dismiss]").forEach(function (btn) {
-    btn.addEventListener("click", dismissWizard);
-  });
-  if (wizardOkBtn) wizardOkBtn.addEventListener("click", function () {
-    wizardVisible = false;
-    if (wizardOverlay) wizardOverlay.style.display = "none";
-    syncSignInPrompts();
-    showView("chat");
-    if (commandInput) commandInput.focus();
+  if (wizardCloseBtn) wizardCloseBtn.addEventListener("click", completeConnectorsStep);
+  if (wizardSkipConnectorsBtn) wizardSkipConnectorsBtn.addEventListener("click", completeConnectorsStep);
+  if (wizardConnectorsBtn) wizardConnectorsBtn.addEventListener("click", function () {
+    completeConnectorsStep();
+    showView("connectors");
   });
   if (wizardSaveKeyBtn) wizardSaveKeyBtn.addEventListener("click", async function () {
     if (!wizardKeyInput || !(wizardKeyInput.value || "").trim()) {
@@ -392,8 +403,7 @@ document.addEventListener("DOMContentLoaded", () => {
       wizardKeyInput.value = "";
       if (wizardKeyMessageEl) wizardKeyMessageEl.textContent = "";
       await refreshMe();
-      // Setup just completed: show the "You're good to start" panel.
-      // Step 3 is a one-time post-completion state, shown only here.
+      // Setup just completed: advance to the Connectors step (step 3).
       if (meState.authenticated && meState.has_key) {
         wizardVisible = true;
         if (wizardOverlay) wizardOverlay.style.display = "flex";

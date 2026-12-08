@@ -294,3 +294,39 @@ def test_mobile_css_modern_tokens(client):
     assert "#e8b339" in css
     assert "#39e87b" in css
     assert "#a78bfa" in css
+
+
+def test_mobile_wizard_three_steps(client):
+    """Verify the onboarding wizard: steps 1-2 necessary (no skip),
+    step 3 Connectors skippable — with Shaurya's exact notes verbatim."""
+    res = client.get("/mobile/")
+    assert res.status_code == 200
+    html = res.text
+
+    # Three steps exist; the old "You're good to start" done panel is gone.
+    assert 'id="wizard-step-1"' in html
+    assert 'id="wizard-step-2"' in html
+    assert 'id="wizard-step-3"' in html
+    assert 'id="wizard-step-done"' not in html
+    assert "You're good to start" not in html
+
+    # Shaurya's exact notes, verbatim (do not rephrase).
+    assert html.count("its necessary to run Jarvis") == 2  # steps 1 and 2
+    assert "for better experience add as much connectors you can" in html
+
+    # Only one "Skip for now" in the whole wizard — the step-3 one.
+    # Steps 1-2 have no skip link/button at all.
+    assert html.count("Skip for now") == 1
+    assert 'id="wizard-skip-connectors-btn"' in html
+    assert 'id="wizard-connectors-btn"' in html
+
+    js_res = client.get("/mobile/app.js")
+    assert js_res.status_code == 200
+    js = js_res.text
+
+    # Step 3 is gated on a connectors-seen flag; the old blanket
+    # "dismiss the whole wizard" flag is gone, so steps 1-2 cannot be skipped.
+    assert "jarvis_connectors_onboarded" in js
+    assert "jarvis_setup_dismissed" not in js
+    assert "completeConnectorsStep" in js
+    assert "wizard-step-3" in js

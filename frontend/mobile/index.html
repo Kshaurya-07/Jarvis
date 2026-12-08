@@ -496,10 +496,12 @@
     <!-- Backdrop overlay for the sidebar drawer (mobile) -->
     <div id="drawer-backdrop" class="drawer-backdrop" style="display: none;"></div>
 
-    <!-- Guided setup wizard: one step at a time. Shown until the user is
-         signed in AND has a Gemini key; never shown once setup is complete.
-         Closable/skippable — the static onboarding banner is the fallback
-         when it is dismissed, never shown at the same time. -->
+    <!-- Guided setup wizard: three steps, one popup at a time.
+         Step 1 (Gmail connection) and Step 2 (Gemini key) are necessary
+         to run Jarvis — they have no skip. Step 3 (Connectors) is
+         optional and can be skipped. Never shown on localhost (local
+         owners need no cloud onboarding) and never once the Connectors
+         step has been seen. -->
     <div id="setup-wizard" class="wizard-overlay" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="wizard-title">
       <div class="wizard-card">
         <button id="wizard-close-btn" class="wizard-close" aria-label="Close setup">&times;</button>
@@ -507,8 +509,8 @@
         <div id="wizard-step-1" class="wizard-step">
           <h2 id="wizard-title">Sign in with Google</h2>
           <p>One account, every device. Your chats, notes and reminders follow you — nothing lives on this device alone.</p>
+          <p class="wizard-note">its necessary to run Jarvis</p>
           <button id="wizard-signin-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; cursor:pointer;">Sign in with Google</button>
-          <button class="wizard-skip" data-wizard-dismiss>Skip for now</button>
         </div>
         <div id="wizard-step-2" class="wizard-step" style="display: none;">
           <h2>Add your free Gemini key</h2>
@@ -518,15 +520,17 @@
             <li>Copy the key (it starts with <code>AIza</code> or <code>AQ.</code>).</li>
             <li>Paste it below and tap <strong>Save key</strong>.</li>
           </ol>
+          <p class="wizard-note">its necessary to run Jarvis</p>
           <input type="password" id="wizard-key-input" class="settings-input" placeholder="AIza… or AQ.…" autocomplete="off" spellcheck="false">
           <button id="wizard-save-key-btn" class="btn-primary" style="width:100%; margin-top:0.75rem; padding:0.6rem; border:none; cursor:pointer;">Save key</button>
           <p id="wizard-key-message" class="key-status"></p>
-          <button class="wizard-skip" data-wizard-dismiss>Skip for now</button>
         </div>
-        <div id="wizard-step-done" class="wizard-step" style="display: none;">
-          <h2>You're good to start</h2>
-          <p>You're signed in and your key is saved. Ask anything — your chats, notes and reminders stay in sync on every device.</p>
-          <button id="wizard-ok-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; cursor:pointer;">OK — start chatting</button>
+        <div id="wizard-step-3" class="wizard-step" style="display: none;">
+          <h2>Connect your apps</h2>
+          <p>Connect the apps Jarvis can use for you. Gmail and Calendar are ready now — each connection is yours to approve, and you can disconnect anytime.</p>
+          <p class="wizard-note">for better experience add as much connectors you can</p>
+          <button id="wizard-connectors-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; cursor:pointer;">Browse connectors</button>
+          <button id="wizard-skip-connectors-btn" class="wizard-skip">Skip for now</button>
         </div>
       </div>
     </div>
