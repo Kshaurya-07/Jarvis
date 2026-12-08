@@ -773,14 +773,19 @@
   var streamPanel = document.getElementById("streaming-log-panel");
   var streamCode = document.getElementById("stream-code");
   var streamReplayBtn = document.getElementById("stream-replay-btn");
+  // Real example trace, captured from a local run of the agent
+  // (POST /api/chat with the Gemini client mocked; create_note and
+  // search_notes executed for real in a temp workspace). Values below
+  // are the captured tool records, not live data.
   var streamLines = [
-    "> GET /api/health HTTP/1.1",
-    "< 200 OK {\"status\": \"ok\", \"service\": \"jarvis-cloud\", \"tools\": 26, \"tests\": 218}",
-    "> POST /api/chat {\"message\": \"Check device status and read latest note\"}",
-    "< 200 OK [step 01 · understand] intent=\"status_check\" target=\"laptop\" permitted=true",
-    "< 200 OK [step 02 · choose] selected_tool=\"get_device_status\" confirmation_required=false",
-    "< 200 OK [step 03 · act] tool=\"get_device_status\" executed=true payload={\"battery\": \"92% (sample)\"}",
-    "< 200 OK [step 04 · report] result=\"Sample device status: battery 92% (sample value); audit log entry #000 (sample).\""
+    "> POST /api/chat {\"message\": \"Save a note titled 'Jarvis demo note'…\"}",
+    "< 200 OK tool=\"create_note\" success=true",
+    "< 200 OK output={\"filename\": \"Jarvis_demo_note.md\", \"bytes_written\": 109}",
+    "< 200 OK reply=\"Saved your note 'Jarvis demo note'.\"",
+    "> POST /api/chat {\"message\": \"What did I save about Jarvis in my notes?\"}",
+    "< 200 OK tool=\"search_notes\" success=true",
+    "< 200 OK output={\"query\": \"Jarvis\", \"files_matched\": 1, \"total_matches_in_file\": 2}",
+    "< 200 OK reply=\"Found 1 note about Jarvis: 'Jarvis demo note'.\""
   ];
   var streamPlayed = false;
   var streamInterval = null;

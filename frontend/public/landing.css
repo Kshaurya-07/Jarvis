@@ -895,6 +895,46 @@ h2 {
   font-weight: 600;
 }
 
+/* Radar chart under the How steps — same registry counts as the tools chart.
+   Lives in the left column so the centre spacer keeps revealing the WebGL
+   black hole; hidden on very short viewports so the step cards never clip. */
+.how-radar {
+  margin-top: 28px;
+  padding: 16px 20px 14px;
+}
+.how-radar-title {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: 2px;
+}
+.how-radar-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.how-radar-note {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.5;
+  margin-top: 2px;
+}
+.how-radar-note code {
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+}
+@media (max-width: 991px) {
+  .how-radar-svg {
+    width: 300px;
+    margin: 0 auto;
+  }
+}
+@media (max-height: 640px) {
+  .how-radar {
+    display: none;
+  }
+}
+
 /* ==========================================================================
    03 · CAPABILITIES TABS
    ========================================================================== */
@@ -1341,7 +1381,6 @@ h2 {
   border: 1px solid rgba(77, 107, 255, 0.6) !important;
   box-shadow: 0 0 32px rgba(77, 107, 255, 0.16) !important;
   background: rgba(77, 107, 255, 0.04) !important;
-}
 }
 .card-kicker {
   font-family: var(--font-mono);

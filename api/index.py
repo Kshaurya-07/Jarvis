@@ -6,7 +6,7 @@ unchanged — the same ``app`` also runs under ``uvicorn`` locally for
 development. State lives outside the function: sessions are stateless
 JWTs, user data lives in Postgres (``DATABASE_URL``), BYOK keys are
 encrypted in Postgres. Nothing is kept in memory that must survive
-between invocations (see README "Vercel limits").
+between invocations.
 """
 import sys
 from pathlib import Path

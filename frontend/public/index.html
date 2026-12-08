@@ -249,6 +249,55 @@
                 what was done in the activity history.</p>
               <p class="how-path"><span class="path-tag">Check</span> Result reported, action logged. Nothing hidden.</p>
             </article>
+
+            <!-- Radar: the same registry counts as the tools chart, 26 tools in 7 categories -->
+            <div class="how-radar card reveal" id="how-radar">
+              <p class="how-radar-title">Tools by category — at a glance</p>
+              <svg class="how-radar-svg" viewBox="0 0 480 330" role="img" aria-labelledby="radar-title radar-desc">
+                <title id="radar-title">Tools per category, radar view</title>
+                <desc id="radar-desc">Radar chart of the 26 registered tools: Files and notes 4, Device and screen 6, Reminders 4, Memory 3, Search and briefing 2, Google read-only 4, Browser 3.</desc>
+                <g class="radar-grid" fill="none" stroke="#f2ede4" stroke-opacity="0.08">
+                  <polygon points="240.0,135.7 262.9,146.7 268.6,171.5 252.7,191.4 227.3,191.4 211.4,171.5 217.1,146.7"/>
+                  <polygon points="240.0,106.3 285.9,128.4 297.2,178.1 265.5,217.9 214.5,217.9 182.8,178.1 194.1,128.4"/>
+                  <polygon points="240.0,77.0 308.8,110.1 325.8,184.6 278.2,244.3 201.8,244.3 154.2,184.6 171.2,110.1"/>
+                </g>
+                <g class="radar-axes" stroke="#f2ede4" stroke-opacity="0.08">
+                  <line x1="240" y1="165" x2="240.0" y2="77.0"/>
+                  <line x1="240" y1="165" x2="308.8" y2="110.1"/>
+                  <line x1="240" y1="165" x2="325.8" y2="184.6"/>
+                  <line x1="240" y1="165" x2="278.2" y2="244.3"/>
+                  <line x1="240" y1="165" x2="201.8" y2="244.3"/>
+                  <line x1="240" y1="165" x2="154.2" y2="184.6"/>
+                  <line x1="240" y1="165" x2="171.2" y2="110.1"/>
+                </g>
+                <polygon class="radar-area" points="240.0,106.3 308.8,110.1 297.2,178.1 259.1,204.6 227.3,191.4 182.8,178.1 205.6,137.6" fill="#4d6bff" fill-opacity="0.28" stroke="#4d6bff" stroke-width="2"/>
+                <g class="radar-dots" fill="#4d6bff">
+                  <circle cx="240.0" cy="106.3" r="4"/><circle cx="308.8" cy="110.1" r="4"/><circle cx="297.2" cy="178.1" r="4"/><circle cx="259.1" cy="204.6" r="4"/><circle cx="227.3" cy="191.4" r="4"/><circle cx="182.8" cy="178.1" r="4"/><circle cx="205.6" cy="137.6" r="4"/>
+                </g>
+                <g class="radar-ticks" font-family="'JetBrains Mono', monospace" font-size="9" fill="#575550">
+                  <text x="246" y="139">2</text>
+                  <text x="246" y="110">4</text>
+                  <text x="246" y="81">6</text>
+                </g>
+                <g class="radar-labels" font-family="'JetBrains Mono', monospace" font-size="11" fill="#8a8780">
+                  <text x="240" y="40" text-anchor="middle">Files &amp; notes</text>
+                  <text x="240" y="54" text-anchor="middle" fill="#4d6bff" font-weight="600">4 tools</text>
+                  <text x="332.3" y="87">Device &amp; screen</text>
+                  <text x="332.3" y="101" fill="#4d6bff" font-weight="600">6 tools</text>
+                  <text x="355" y="187">Reminders</text>
+                  <text x="355" y="201" fill="#4d6bff" font-weight="600">4 tools</text>
+                  <text x="291.2" y="267" text-anchor="middle">Memory</text>
+                  <text x="291.2" y="281" text-anchor="middle" fill="#4d6bff" font-weight="600">3 tools</text>
+                  <text x="188.8" y="267" text-anchor="middle">Search &amp; briefing</text>
+                  <text x="188.8" y="281" text-anchor="middle" fill="#4d6bff" font-weight="600">2 tools</text>
+                  <text x="125" y="187" text-anchor="end">Google (read-only)</text>
+                  <text x="125" y="201" text-anchor="end" fill="#4d6bff" font-weight="600">4 tools</text>
+                  <text x="147.7" y="87" text-anchor="end">Browser</text>
+                  <text x="147.7" y="101" text-anchor="end" fill="#4d6bff" font-weight="600">3 tools</text>
+                </g>
+              </svg>
+              <p class="how-radar-note">Same counts as the tools chart below — 26 tools in 7 categories, counted from <code>backend/app/tools/registry.py</code>.</p>
+            </div>
           </div>
 
           <!-- Center spacer (reveals the 3D Black Hole Orbit Rings) -->
@@ -468,11 +517,11 @@
             <div class="stream-head">
               <div class="stream-title">
                 <span class="stream-dot" aria-hidden="true"></span>
-                <span>Simulated trace</span>
+                <span>Real example trace</span>
               </div>
               <button class="btn btn-ghost btn-small stream-replay-btn" id="stream-replay-btn">Replay</button>
             </div>
-            <p class="stream-note">Sample values only — this trace is a simulation, not live data.</p>
+            <p class="stream-note">Captured from a local run of the Jarvis agent — an example, not live data.</p>
             <pre class="stream-body" id="stream-body" aria-live="polite"><code id="stream-code"></code></pre>
           </div>
         </div>

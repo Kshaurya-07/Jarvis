@@ -1,96 +1,10 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 from starlette.testclient import TestClient
 
-from app.core.config import settings
 from app.services.agent_service import AgentResponse, ToolExecutionRecord
-from app.tools.notes_tools import create_note
-from app.tools.reminders_tools import reminders_storage
-from app.tools.memory_tools import memory_storage
 
 
-# --- 1. Demo Data API Tests ---
-
-def test_demo_status_api(client: TestClient):
-    """Verify GET /api/demo/status returns accurate demo metadata, steps, and URL."""
-    res = client.get("/api/demo/status")
-    assert res.status_code == 200
-    data = res.json()
-
-    assert data["demo_version"] == "1.0"
-    assert data["backend_connected"] is True
-    assert data["companion_url"] == settings.FRONTEND_URL.rstrip("/") + "/mobile/"
-    assert "steps" in data
-    assert len(data["steps"]) >= 7
-    assert data["steps"][0]["step"] == 1
-    assert "Start Local Backend" in data["steps"][0]["title"]
-    assert "safety_guarantee" in data
-
-
-def test_demo_seed_and_reset_lifecycle_isolates_user_data(client: TestClient):
-    """Verify that seed_demo_data creates [DEMO] items, and clear_demo_data wipes only demo items."""
-    # 1. Create real user data first
-    user_note_res = create_note(title="personal_work_plan", content="Real user work plan content.")
-    assert user_note_res.success is True
-    real_note_path = settings.NOTES_DIR / "personal_work_plan.md"
-    assert real_note_path.exists()
-
-    reminders_storage.add(title="Buy anniversary gift", due_time="Tomorrow 5 PM")
-    memory_storage.put("user_favorite_editor", "VS Code")
-
-    # 2. Seed demo data
-    res_seed = client.post("/api/demo/seed")
-    assert res_seed.status_code == 200
-    seed_data = res_seed.json()
-    assert seed_data["status"] == "seeded"
-    assert seed_data["seeded_items"]["notes"] == 1
-    assert seed_data["seeded_items"]["reminders"] == 1
-    assert seed_data["seeded_items"]["memories"] == 1
-
-    # 3. Check demo status reflects seeded state
-    res_status = client.get("/api/demo/status")
-    status_data = res_status.json()
-    assert status_data["active_demo_data"]["demo_notes_count"] >= 1
-    assert status_data["active_demo_data"]["demo_reminders_count"] >= 1
-    assert status_data["active_demo_data"]["demo_memories_count"] >= 1
-
-    # Verify demo note exists on filesystem
-    demo_note_path = settings.NOTES_DIR / "demo_europa_mission_notes.md"
-    assert demo_note_path.exists()
-    demo_content = demo_note_path.read_text(encoding="utf-8")
-    assert "Europa Deep Horizon" in demo_content
-    assert "[DEMO]" in demo_content
-
-    # 4. Clear demo data
-    res_reset = client.post("/api/demo/reset")
-    assert res_reset.status_code == 200
-    reset_data = res_reset.json()
-    assert reset_data["status"] == "cleared"
-    assert reset_data["deleted_items"]["notes"] >= 1
-    assert reset_data["deleted_items"]["reminders"] >= 1
-    assert reset_data["deleted_items"]["memories"] >= 1
-
-    # 5. Verify demo items are removed
-    assert not demo_note_path.exists()
-
-    all_reminders = reminders_storage.list_all(include_completed=True)
-    demo_reminders = [r for r in all_reminders if r.title.strip().upper().startswith("[DEMO]")]
-    assert len(demo_reminders) == 0
-
-    assert memory_storage.get("demo_favorite_mission") is None
-
-    # 6. CRITICAL: Verify real user data was completely preserved!
-    assert real_note_path.exists()
-    assert "Real user work plan content" in real_note_path.read_text(encoding="utf-8")
-
-    user_reminders = [r for r in all_reminders if r.title == "Buy anniversary gift"]
-    assert len(user_reminders) == 1
-
-    user_mem = memory_storage.get("user_favorite_editor")
-    assert user_mem is not None
-    assert user_mem.content == "VS Code"
-
-
-# --- 2. End-to-End Companion Chat Flow ---
+# --- 1. End-to-End Companion Chat Flow ---
 
 def test_e2e_companion_chat_command(client: TestClient):
     """Verify sending a text command from companion to the laptop agent executes safely."""
@@ -120,7 +34,7 @@ def test_e2e_companion_chat_command(client: TestClient):
         assert data["tools_executed"][0]["tool_name"] == "get_system_status"
 
 
-# --- 3. End-to-End Chrome Extension Tab Inspection Flow ---
+# --- 2. End-to-End Chrome Extension Tab Inspection Flow ---
 
 def test_e2e_extension_read_page_grounded_summary(client: TestClient):
     """Verify Chrome extension can inspect active tab text and receive grounded response with disclosure."""
@@ -198,7 +112,7 @@ def test_e2e_extension_practice_quiz_help_mode(client: TestClient):
         assert "practice quiz" in data["disclosure"].lower() or "study" in data["disclosure"].lower()
 
 
-# --- 4. Browser Automation Safe Field Filling ---
+# --- 3. Browser Automation Safe Field Filling ---
 
 def test_e2e_safe_field_fill_workflow(client: TestClient):
     """Verify safe non-sensitive field filling on a local page with confirmation."""
@@ -249,7 +163,7 @@ def test_e2e_sensitive_field_fill_blocked(client: TestClient):
     assert "refusal" in res_plan.json()["detail"].lower() or "sensitive" in res_plan.json()["detail"].lower()
 
 
-# --- 5. Mobile Web UI Companion Static Serving Tests ---
+# --- 4. Mobile Web UI Companion Static Serving Tests ---
 
 def test_mobile_companion_has_no_demo_ui(client: TestClient):
     """The demo section was removed: the Companion must not serve the

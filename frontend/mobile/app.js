@@ -406,6 +406,211 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // --- Your data: export, backup, restore & delete (Settings) ---
+  // Wired to the existing backend endpoints in backend/app/api/routes.py:
+  // GET /api/data/export, POST /api/data/backup, GET /api/data/backups,
+  // POST /api/data/restore, POST /api/data/clear. All calls go through
+  // apiFetch so the session headers are attached.
+  const dataExportBtn = document.getElementById("data-export-btn");
+  const dataExportStatus = document.getElementById("data-export-status");
+  const dataBackupBtn = document.getElementById("data-backup-btn");
+  const dataBackupNameInput = document.getElementById("data-backup-name-input");
+  const dataBackupStatus = document.getElementById("data-backup-status");
+  const dataBackupsList = document.getElementById("data-backups-list");
+  const dataBackupsStatus = document.getElementById("data-backups-status");
+  const dataBackupsRefreshBtn = document.getElementById("data-backups-refresh-btn");
+  const dataRestoreStatus = document.getElementById("data-restore-status");
+  const dataClearBtn = document.getElementById("data-clear-btn");
+  const dataClearConfirmInput = document.getElementById("data-clear-confirm-input");
+  const dataClearStatus = document.getElementById("data-clear-status");
+
+  function setDataStatus(el, msg) {
+    if (el) el.textContent = msg || "";
+  }
+
+  // Read the error body of a data-endpoint response into a plain message.
+  // 401 means the user is signed out; anything else surfaces the server's
+  // own detail (e.g. "File backups are not available in cloud mode…").
+  async function dataErrorMessage(resp, fallback) {
+    if (resp.status === 401) return "Please sign in with Google first — tap Settings, then Sign in with Google.";
+    const data = await resp.json().catch(() => ({}));
+    return friendlyDetail(data.detail, fallback);
+  }
+
+  function formatItemCounts(summary) {
+    if (!summary || typeof summary !== "object") return "";
+    const parts = [];
+    if (typeof summary.notes_count === "number") parts.push(summary.notes_count + " notes");
+    if (typeof summary.reminders_count === "number") parts.push(summary.reminders_count + " reminders");
+    if (typeof summary.memories_count === "number") parts.push(summary.memories_count + " memories");
+    // Restore / clear responses use plain keys instead of *_count.
+    if (typeof summary.notes === "number") parts.push(summary.notes + " notes");
+    if (typeof summary.reminders === "number") parts.push(summary.reminders + " reminders");
+    if (typeof summary.memories === "number") parts.push(summary.memories + " memories");
+    if (typeof summary.screenshots === "number") parts.push(summary.screenshots + " screenshots");
+    return parts.join(", ");
+  }
+
+  if (dataExportBtn) {
+    dataExportBtn.addEventListener("click", async () => {
+      dataExportBtn.disabled = true;
+      setDataStatus(dataExportStatus, "Exporting…");
+      try {
+        const resp = await apiFetch("/api/data/export", { cache: "no-store" });
+        if (!resp.ok) throw new Error(await dataErrorMessage(resp, "Couldn't export your data — please try again."));
+        const data = await resp.json();
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const date = (data.exported_at || new Date().toISOString()).slice(0, 10);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "jarvis-export-" + date + ".json";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        const counts = formatItemCounts(data.summary);
+        setDataStatus(dataExportStatus, "Exported" + (counts ? " (" + counts + ")" : "") + " — download started.");
+      } catch (err) {
+        setDataStatus(dataExportStatus, "Couldn't export your data: " + err.message);
+      } finally {
+        dataExportBtn.disabled = false;
+      }
+    });
+  }
+
+  async function loadDataBackups() {
+    if (!dataBackupsList) return;
+    setDataStatus(dataBackupsStatus, "Loading backups…");
+    dataBackupsList.innerHTML = "";
+    try {
+      const resp = await apiFetch("/api/data/backups", { cache: "no-store" });
+      if (!resp.ok) throw new Error(await dataErrorMessage(resp, "Couldn't load your backups — please try again."));
+      const data = await resp.json();
+      const backups = Array.isArray(data.backups) ? data.backups : [];
+      if (backups.length === 0) {
+        setDataStatus(dataBackupsStatus, "No backups yet.");
+        return;
+      }
+      setDataStatus(dataBackupsStatus, backups.length + (backups.length === 1 ? " backup" : " backups") + ".");
+      backups.forEach((b) => {
+        const item = document.createElement("div");
+        item.className = "action-item";
+        const created = b.created_at ? new Date(b.created_at).toLocaleString() : "Unknown date";
+        const size = typeof b.size_bytes === "number"
+          ? (b.size_bytes >= 1024 ? (b.size_bytes / 1024).toFixed(1) + " KB" : b.size_bytes + " B")
+          : "";
+        const checksum = b.checksum ? String(b.checksum).slice(0, 12) + "…" : "";
+        item.innerHTML =
+          '<div class="action-header">' +
+            '<span class="action-tool">' + escapeHtml(b.filename || "backup") + "</span>" +
+            '<span class="action-status ' + (b.is_valid ? "success" : "failure") + '">' +
+              (b.is_valid ? "Verified" : "Not verified") +
+            "</span>" +
+          "</div>" +
+          '<div class="action-time">' + escapeHtml(created) +
+            (size ? " · " + escapeHtml(size) : "") +
+            (checksum ? " · " + escapeHtml(checksum) : "") +
+          "</div>" +
+          '<div style="margin-top:6px;">' +
+            '<button class="btn-secondary" data-restore-filename="' + escapeHtml(b.filename || "") + '"' +
+            (b.is_valid ? "" : " disabled title=\"This backup failed its integrity check, so it can't be restored.\"") +
+            ' style="padding:0.3rem 0.7rem; min-height:0; font-size:0.78rem;">Restore</button>' +
+          "</div>";
+        const restoreBtn = item.querySelector("[data-restore-filename]");
+        if (restoreBtn) restoreBtn.addEventListener("click", () => restoreDataBackup(b.filename));
+        dataBackupsList.appendChild(item);
+      });
+    } catch (err) {
+      setDataStatus(dataBackupsStatus, err.message);
+    }
+  }
+
+  async function restoreDataBackup(filename) {
+    if (!filename) return;
+    if (!window.confirm("Restore '" + filename + "'? This will overwrite your current notes, reminders and memories with the backup.")) return;
+    setDataStatus(dataRestoreStatus, "Restoring '" + filename + "'…");
+    try {
+      const resp = await apiFetch("/api/data/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ backup_filename: filename, confirm_overwrite: true }),
+      });
+      if (!resp.ok) throw new Error(await dataErrorMessage(resp, "Couldn't restore that backup — please try again."));
+      const data = await resp.json();
+      const counts = formatItemCounts(data.restored_items);
+      setDataStatus(dataRestoreStatus, (data.message || "Backup restored.") + (counts ? " Restored " + counts + "." : ""));
+    } catch (err) {
+      setDataStatus(dataRestoreStatus, "Couldn't restore that backup: " + err.message);
+    }
+  }
+
+  if (dataBackupBtn) {
+    dataBackupBtn.addEventListener("click", async () => {
+      dataBackupBtn.disabled = true;
+      setDataStatus(dataBackupStatus, "Creating backup…");
+      try {
+        const body = {};
+        const name = (dataBackupNameInput && dataBackupNameInput.value || "").trim();
+        if (name) body.backup_name = name;
+        const resp = await apiFetch("/api/data/backup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!resp.ok) throw new Error(await dataErrorMessage(resp, "Couldn't create a backup — please try again."));
+        const data = await resp.json();
+        const counts = formatItemCounts(data.summary);
+        setDataStatus(dataBackupStatus, "Backup created: " + (data.backup_filename || "backup") + (counts ? " (" + counts + ")" : "") + ".");
+        if (dataBackupNameInput) dataBackupNameInput.value = "";
+        loadDataBackups();
+      } catch (err) {
+        setDataStatus(dataBackupStatus, "Couldn't create a backup: " + err.message);
+      } finally {
+        dataBackupBtn.disabled = false;
+      }
+    });
+  }
+
+  if (dataBackupsRefreshBtn) dataBackupsRefreshBtn.addEventListener("click", loadDataBackups);
+  // Refresh the list each time Settings is opened, so it never goes stale.
+  if (navSettingsBtn) navSettingsBtn.addEventListener("click", loadDataBackups);
+
+  // Delete: the button stays disabled until the exact confirmation text is
+  // typed, then a second confirm() stands between the tap and the request.
+  function syncDataClearButton() {
+    if (!dataClearBtn || !dataClearConfirmInput) return;
+    dataClearBtn.disabled = dataClearConfirmInput.value.trim() !== "DELETE ALL DATA";
+  }
+  if (dataClearConfirmInput) dataClearConfirmInput.addEventListener("input", syncDataClearButton);
+  syncDataClearButton();
+
+  if (dataClearBtn) {
+    dataClearBtn.addEventListener("click", async () => {
+      if ((dataClearConfirmInput && dataClearConfirmInput.value.trim()) !== "DELETE ALL DATA") return;
+      if (!window.confirm("This permanently deletes all your notes, reminders, memories and screenshots. This cannot be undone. Delete everything?")) return;
+      dataClearBtn.disabled = true;
+      setDataStatus(dataClearStatus, "Deleting…");
+      try {
+        const resp = await apiFetch("/api/data/clear", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirm: true, confirmation_text: "DELETE ALL DATA" }),
+        });
+        if (!resp.ok) throw new Error(await dataErrorMessage(resp, "Couldn't delete your data — please try again."));
+        const data = await resp.json();
+        const counts = formatItemCounts(data.deleted_items);
+        setDataStatus(dataClearStatus, (data.message || "Your data was deleted.") + (counts ? " Deleted " + counts + "." : ""));
+        if (dataClearConfirmInput) dataClearConfirmInput.value = "";
+        loadDataBackups();
+      } catch (err) {
+        setDataStatus(dataClearStatus, "Couldn't delete your data: " + err.message);
+      } finally {
+        syncDataClearButton();
+      }
+    });
+  }
+
   if (apiBaseUrlInput) {
     apiBaseUrlInput.value = safeLocalGet(API_BASE_URL_KEY);
     apiBaseUrlInput.addEventListener("change", () => {

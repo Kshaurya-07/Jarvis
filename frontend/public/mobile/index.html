@@ -271,6 +271,41 @@
       </section>
 
       <section class="settings-section">
+        <h3>Your data — export, backup &amp; delete</h3>
+        <p class="settings-subtext">Your notes, reminders and memories. Exports and backups never include secrets, API keys or credentials.</p>
+
+        <h4 style="font-size:0.85rem; margin:0 0 6px;">Export</h4>
+        <p class="settings-subtext">Download a copy of your data as a JSON file.</p>
+        <button id="data-export-btn" class="btn-secondary" style="width:100%; padding:0.5rem; cursor:pointer;">Export my data</button>
+        <p id="data-export-status" class="key-status"></p>
+
+        <h4 style="font-size:0.85rem; margin:14px 0 6px;">Backups</h4>
+        <p class="settings-subtext">Backups are stored on the server in local mode. In cloud mode your data lives in the database, so server backups are not available — use Export above to keep a copy instead.</p>
+        <div class="form-group">
+          <label for="data-backup-name-input" style="display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;">Backup name (optional)</label>
+          <input type="text" id="data-backup-name-input" class="settings-input" placeholder="e.g. before-cleanup" autocomplete="off" spellcheck="false" maxlength="50" style="width:100%; padding:0.5rem; background:#121215; border:1px solid var(--line); border-radius:6px; color:#f5f1e8; font-size:0.85rem;">
+        </div>
+        <button id="data-backup-btn" class="btn-secondary" style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer;">Create backup</button>
+        <p id="data-backup-status" class="key-status"></p>
+        <div style="display:flex; align-items:center; justify-content:space-between; margin-top:10px;">
+          <span style="font-size:0.85rem; font-weight:600;">Saved backups</span>
+          <button id="data-backups-refresh-btn" class="btn-secondary" style="padding:0.3rem 0.7rem; min-height:0; font-size:0.78rem;">Refresh</button>
+        </div>
+        <p id="data-backups-status" class="key-status"></p>
+        <div id="data-backups-list" class="actions-list"></div>
+        <p id="data-restore-status" class="key-status"></p>
+
+        <h4 style="font-size:0.85rem; margin:14px 0 6px;">Delete all my data</h4>
+        <p class="settings-subtext">Permanently deletes your notes, reminders, memories and screenshots. Your Gemini key and Google sign-in are kept. This cannot be undone.</p>
+        <div class="form-group">
+          <label for="data-clear-confirm-input" style="display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;">Type DELETE ALL DATA to confirm</label>
+          <input type="text" id="data-clear-confirm-input" class="settings-input" placeholder="DELETE ALL DATA" autocomplete="off" spellcheck="false" style="width:100%; padding:0.5rem; background:#121215; border:1px solid var(--line); border-radius:6px; color:#f5f1e8; font-size:0.85rem;">
+        </div>
+        <button id="data-clear-btn" class="btn-secondary" disabled style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer; color:#f87171; border-color:rgba(239,68,68,0.5);">Delete all my data</button>
+        <p id="data-clear-status" class="key-status"></p>
+      </section>
+
+      <section class="settings-section">
         <h3>Voice & Audio (Push-to-Talk)</h3>
         <label class="setting-toggle">
           <input type="checkbox" id="tts-toggle">

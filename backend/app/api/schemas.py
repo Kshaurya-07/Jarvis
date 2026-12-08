@@ -348,35 +348,6 @@ class BackupListResponse(BaseModel):
     backups: List[Dict[str, Any]]
 
 
-# --- Phase 10 Schemas (End-to-End Demo Mode) ---
-
-class DemoStepInfo(BaseModel):
-    step: int
-    title: str
-    description: str
-
-
-class DemoStatusResponse(BaseModel):
-    """Status and instructions for the Phase 10 local end-to-end demo."""
-    demo_version: str
-    app_version: str
-    backend_connected: bool
-    gemini_configured: bool
-    companion_url: str
-    active_demo_data: Dict[str, int]
-    steps: List[DemoStepInfo]
-    safety_guarantee: str
-
-
-class DemoActionResponse(BaseModel):
-    """Response from seeding or clearing mock demo data."""
-    status: str
-    message: str
-    seeded_items: Optional[Dict[str, int]] = None
-    deleted_items: Optional[Dict[str, int]] = None
-    note_file: Optional[str] = None
-
-
 # --- Phase 11 Schemas (Tailscale Phone-to-Laptop Control) ---
 
 class PairingGenerateResponse(BaseModel):

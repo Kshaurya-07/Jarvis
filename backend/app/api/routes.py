@@ -43,8 +43,6 @@ from app.api.schemas import (
     BackupRestoreRequest,
     BackupRestoreResponse,
     BackupListResponse,
-    DemoStatusResponse,
-    DemoActionResponse,
     PairingGenerateResponse,
     PairingExchangeRequest,
     PairingExchangeResponse,
@@ -72,7 +70,6 @@ from app.core.session import (
 )
 from app.core.store import get_user_store, memory_enabled_for, set_memory_enabled
 from app.core.user_context import LOCAL_OWNER, UserIdentity, set_current_user
-from app.core.demo_manager import demo_manager
 from app.core.rate_limiter import auth_rate_limiter, get_client_ip
 from app.core.remote_auth import remote_session_manager
 from app.core.browser_automation import (
@@ -1380,28 +1377,5 @@ async def restore_backup_endpoint(req: BackupRestoreRequest, user: UserIdentity 
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Restore failed: {e}")
-
-
-# --- Phase 10: End-to-End Demo Mode Endpoints ---
-
-@router.get("/demo/status", response_model=DemoStatusResponse, tags=["Demo"])
-async def get_demo_status_endpoint(user: UserIdentity = Depends(require_user)) -> DemoStatusResponse:
-    """Returns the current status, links, and step-by-step instructions for Phase 10 Demo."""
-    st = demo_manager.get_status(user=user)
-    return DemoStatusResponse(**st)
-
-
-@router.post("/demo/seed", response_model=DemoActionResponse, tags=["Demo"])
-async def seed_demo_data_endpoint(user: UserIdentity = Depends(require_user)) -> DemoActionResponse:
-    """Seeds fictional mock notes, reminders, and memory tagged with '[DEMO]'."""
-    res = demo_manager.seed_demo_data(user=user)
-    return DemoActionResponse(**res)
-
-
-@router.post("/demo/reset", response_model=DemoActionResponse, tags=["Demo"])
-async def clear_demo_data_endpoint(user: UserIdentity = Depends(require_user)) -> DemoActionResponse:
-    """One-step deletion of mock/demo data without touching real user files or records."""
-    res = demo_manager.clear_demo_data(user=user)
-    return DemoActionResponse(**res)
 
 
