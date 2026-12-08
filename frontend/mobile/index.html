@@ -70,6 +70,12 @@
             </button>
           </li>
           <li>
+            <button class="sidebar-item" data-view="devices" id="nav-devices">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>
+              <span>Devices</span>
+            </button>
+          </li>
+          <li>
             <button class="sidebar-item" data-view="settings" id="nav-settings">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
               <span>Settings</span>
@@ -296,11 +302,81 @@
             </div>
           </section>
 
+          <!-- Devices view: paired machines + command relay. -->
+          <section class="view" id="view-devices" data-view="devices" aria-label="Devices">
+            <div class="view-content">
+              <div class="view-header">
+                <p class="eyebrow"><span class="eyebrow-num">06</span> &nbsp;·&nbsp; Devices</p>
+                <h2 class="view-title">Devices</h2>
+                <p class="view-sub">Your laptop and other machines, paired to this account. Approve each device before it can receive commands — nothing runs on a machine without your say-so.</p>
+                <button class="btn-ghost ask-about-btn" data-cmd="What devices are paired?">Ask Jarvis about this</button>
+              </div>
+              <p id="devices-status" class="key-status">Checking…</p>
+
+              <h3 class="view-group-title">Pair a device</h3>
+              <div class="card">
+                <div class="connector-head">
+                  <h4>Pair a device</h4>
+                  <span class="badge badge-amber">Requires approval</span>
+                </div>
+                <p class="settings-subtext">Generate a one-time 6-digit code, then run the laptop bridge with it. The bridge exchanges the code for its own device secret — your Google sign-in is never used by the bridge. A new code invalidates the old one.</p>
+                <button id="pair-device-btn" class="btn-primary" style="width:100%; padding:0.6rem; border:none; cursor:pointer;">Pair a device</button>
+                <div id="pairing-code-display" style="display:none; margin-top:0.75rem; padding:0.75rem; background:#000000; border:1px solid var(--border); border-radius:6px; text-align:center;">
+                  <span style="font-size:0.8rem; color:var(--text-muted);">Pairing code — share it only with your own laptop:</span>
+                  <div id="pairing-code-value" class="pairing-code-value">------</div>
+                  <small id="pairing-code-expiry" style="color:var(--text-muted); font-size:0.75rem;">Valid for 5 minutes</small>
+                  <p class="settings-subtext" style="text-align:left; margin-top:0.5rem;">On your laptop, run the bridge from the Jarvis repo (<code>bridge/jarvis_bridge.py</code>): <code>python jarvis_bridge.py --pair --code 123456 --name "My Laptop" --type laptop</code>, then <code>python jarvis_bridge.py --poll</code>. Come back here and approve the device below.</p>
+                  <button id="pairing-code-regenerate-btn" class="btn-secondary" style="width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer;">Generate a new code</button>
+                </div>
+                <p id="pairing-code-status" class="key-status"></p>
+              </div>
+
+              <h3 class="view-group-title">Your devices</h3>
+              <div id="devices-list">
+                <div class="empty-state">Loading…</div>
+              </div>
+
+              <h3 class="view-group-title">Send a command</h3>
+              <div class="card">
+                <p class="settings-subtext">Send a command to one of your approved devices. Only the commands below exist — there is no free-form shell or remote deletion.</p>
+                <div class="form-group">
+                  <label for="command-device-select" style="display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;">Target device</label>
+                  <select id="command-device-select" class="settings-input" style="width:100%; padding:0.5rem; background:#121215; border:1px solid var(--line); border-radius:6px; color:#f5f1e8; font-size:0.85rem;"></select>
+                </div>
+                <div class="form-group" style="margin-top:0.5rem;">
+                  <label for="command-type-select" style="display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;">Command</label>
+                  <select id="command-type-select" class="settings-input" style="width:100%; padding:0.5rem; background:#121215; border:1px solid var(--line); border-radius:6px; color:#f5f1e8; font-size:0.85rem;"></select>
+                </div>
+                <div id="command-args" style="margin-top:0.5rem;"></div>
+                <p id="command-gated-note" class="settings-subtext" style="display:none; margin-top:0.5rem;">This command needs your approval before it runs — it will wait in “Waiting for approval” below until you approve it.</p>
+                <button id="send-command-btn" class="btn-primary" style="width:100%; margin-top:0.75rem; padding:0.6rem; border:none; cursor:pointer;">Send command</button>
+                <p id="command-status" class="key-status"></p>
+              </div>
+
+              <h3 class="view-group-title">Waiting for approval</h3>
+              <div id="device-pending-confirmations-list">
+                <div class="actions-empty">Nothing waiting for approval.</div>
+              </div>
+
+              <h3 class="view-group-title">Recent commands</h3>
+              <div class="view-header-actions">
+                <button id="device-commands-refresh-btn" class="btn-ghost">Refresh</button>
+              </div>
+              <div id="device-commands-list" class="actions-list">
+                <div class="actions-empty">No commands sent yet.</div>
+              </div>
+              <div id="device-command-detail" style="display:none; margin-top:0.75rem;">
+                <h4 style="font-size:0.85rem; margin:0 0 6px;">Result</h4>
+                <pre id="device-command-detail-output" class="result-output"></pre>
+              </div>
+            </div>
+          </section>
+
           <!-- Settings view: all current settings sections, in order. -->
           <section class="view" id="view-settings" data-view="settings" aria-label="Settings">
             <div class="view-content">
               <div class="view-header">
-                <p class="eyebrow"><span class="eyebrow-num">06</span> &nbsp;·&nbsp; Settings</p>
+                <p class="eyebrow"><span class="eyebrow-num">07</span> &nbsp;·&nbsp; Settings</p>
                 <h2 class="view-title">Settings &amp; Privacy</h2>
                 <p class="view-sub">Your account, key, data and privacy — everything about this Companion.</p>
                 <button class="btn-ghost ask-about-btn" data-cmd="What is the system status?">Ask Jarvis about this</button>
@@ -316,6 +392,13 @@
                   <p class="account-email">Signed in as <strong id="account-email">—</strong></p>
                   <button id="logout-btn" class="btn-secondary" style="width:100%; padding:0.5rem; cursor:pointer;">Sign out</button>
                 </div>
+              </section>
+
+              <section class="settings-section">
+                <h3>Your devices</h3>
+                <p class="settings-subtext">Laptops and machines paired to this account. Approve each one before it can receive commands.</p>
+                <p id="settings-devices-summary" class="key-status">Checking…</p>
+                <button id="settings-devices-open-btn" class="btn-secondary" style="width:100%; padding:0.5rem; cursor:pointer;">Open Devices</button>
               </section>
 
               <section class="settings-section">

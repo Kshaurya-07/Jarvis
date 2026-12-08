@@ -406,3 +406,114 @@ class KeyStatusResponse(BaseModel):
     hint: Optional[str] = None
     created_at: Optional[str] = None
     valid: Optional[bool] = None
+
+
+# --- Universal Phase 1 Schemas (Paired devices + device commands) ---
+
+class DevicePairingCodeResponse(BaseModel):
+    """A fresh one-time 6-digit pairing code for the Companion."""
+    pairing_code: str
+    expires_in_seconds: int = 300
+
+
+class DevicePairExchangeRequest(BaseModel):
+    """Bridge exchanging a pairing code for a device secret (public)."""
+    pairing_code: str = Field(..., min_length=6, max_length=6, description="6-digit pairing code from the Companion.")
+    name: str = Field(..., min_length=1, max_length=100, description="Device name, e.g. 'Shaurya's Laptop'.")
+    device_type: str = Field(..., description="'laptop', 'phone', 'tablet', or 'other'.")
+    platform: Optional[str] = Field(None, max_length=100, description="OS/platform, e.g. 'Windows 11'.")
+    app_version: Optional[str] = Field(None, max_length=50, description="Bridge app version.")
+
+
+class DevicePairExchangeResponse(BaseModel):
+    """A newly paired device. device_secret is shown exactly once."""
+    device_id: str
+    name: str
+    device_type: str
+    status: str = "pending"
+    device_secret: str
+    created_at: Optional[str] = None
+
+
+class DeviceResponse(BaseModel):
+    """A paired device (public fields only — never the secret or its hash)."""
+    device_id: str
+    name: str
+    device_type: str
+    platform: Optional[str] = None
+    status: str
+    token_hint: Optional[str] = None
+    last_seen_at: Optional[str] = None
+    created_at: Optional[str] = None
+
+
+class DeviceCommandCreateRequest(BaseModel):
+    """Enqueue a command for one of the caller's approved devices."""
+    device_id: str = Field(..., description="Target device id.")
+    command_type: str = Field(..., description="One of the Phase 1 allowlisted command types.")
+    arguments: Dict[str, Any] = Field(default_factory=dict, description="Command arguments (validated server-side).")
+
+
+class DeviceCommandResponse(BaseModel):
+    """A device command (list/create shape)."""
+    command_id: str
+    device_id: str
+    command_type: str
+    arguments: Dict[str, Any] = Field(default_factory=dict)
+    status: str
+    requires_confirmation: bool
+    created_at: Optional[str] = None
+    expires_at: Optional[str] = None
+
+
+class DeviceCommandDetailResponse(DeviceCommandResponse):
+    """A device command with delivery/result detail."""
+    result_output: Optional[str] = None
+    result_error: Optional[str] = None
+    delivered_at: Optional[str] = None
+    completed_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class DeviceCommandConfirmRequest(BaseModel):
+    """Approve (queue) or deny one pending_confirmation command."""
+    approve: bool = Field(..., description="True to queue the command, False to deny it.")
+
+
+class DeviceCommandResultRequest(BaseModel):
+    """A bridge reporting the outcome of a delivered command."""
+    status: str = Field(..., pattern=r"^(succeeded|failed)$")
+    output: Optional[str] = Field(None, max_length=20000, description="Short result output (truncated to 4096 chars).")
+    error: Optional[str] = Field(None, max_length=20000, description="Short error text (truncated to 4096 chars).")
+
+
+class DeviceCommandResultResponse(BaseModel):
+    """Acknowledgement of a reported command result."""
+    command_id: str
+    status: str
+
+
+class PendingDeviceCommand(BaseModel):
+    """One command claimed by a polling bridge."""
+    command_id: str
+    command_type: str
+    arguments: Dict[str, Any] = Field(default_factory=dict)
+    enqueued_at: Optional[str] = None
+
+
+class PendingDeviceCommandsResponse(BaseModel):
+    """Commands claimed by this poll (max 10, oldest first)."""
+    commands: List[PendingDeviceCommand] = Field(default_factory=list)
+
+
+class DeviceHeartbeatResponse(BaseModel):
+    """Bridge heartbeat acknowledgement."""
+    last_seen_at: Optional[str] = None
+
+
+class NoteListItem(BaseModel):
+    """One note for the Library view (read-only via API)."""
+    filename: str
+    title: str
+    content: str = ""
+    modified_at: Optional[str] = None

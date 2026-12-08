@@ -27,6 +27,7 @@ import datetime
 import json
 import secrets
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -114,11 +115,188 @@ CREATE TABLE IF NOT EXISTS jarvis_user_settings (
 CREATE INDEX IF NOT EXISTS idx_chat_user_created ON jarvis_chat_history (user_ns, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_usage_user_created ON jarvis_usage (user_ns, kind, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_action_user_created ON jarvis_action_log (user_ns, created_at DESC);
+-- Universal Phase 1: paired devices + device commands. Device secrets are
+-- NEVER stored: only their HMAC-SHA256 hash (token_hash). Pairing codes
+-- are stored hashed too; a code is single-use and single-active per user.
+CREATE TABLE IF NOT EXISTS jarvis_devices (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_ns TEXT NOT NULL REFERENCES jarvis_users(user_ns) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    device_type TEXT NOT NULL CHECK (device_type IN ('laptop', 'phone', 'tablet', 'other')),
+    platform TEXT,
+    app_version TEXT,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved')),
+    token_hash TEXT NOT NULL UNIQUE,
+    token_hint TEXT,
+    last_seen_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (user_ns, name)
+);
+CREATE INDEX IF NOT EXISTS idx_devices_user_status ON jarvis_devices (user_ns, status);
+CREATE TABLE IF NOT EXISTS jarvis_device_pairing_codes (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_ns TEXT NOT NULL REFERENCES jarvis_users(user_ns) ON DELETE CASCADE,
+    code_hash TEXT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    used BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_pairing_user_expires ON jarvis_device_pairing_codes (user_ns, expires_at);
+CREATE TABLE IF NOT EXISTS jarvis_device_commands (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_ns TEXT NOT NULL REFERENCES jarvis_users(user_ns) ON DELETE CASCADE,
+    device_id UUID NOT NULL REFERENCES jarvis_devices(id) ON DELETE CASCADE,
+    command_type TEXT NOT NULL,
+    arguments JSONB NOT NULL DEFAULT '{}',
+    requires_confirmation BOOLEAN NOT NULL DEFAULT FALSE,
+    status TEXT NOT NULL CHECK (status IN ('pending_confirmation', 'queued', 'delivered', 'succeeded', 'failed', 'expired', 'cancelled', 'denied')),
+    result_output TEXT,
+    result_error TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    delivered_at TIMESTAMPTZ,
+    completed_at TIMESTAMPTZ,
+    expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_devcmd_user_created ON jarvis_device_commands (user_ns, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_devcmd_device_status ON jarvis_device_commands (device_id, status);
+CREATE INDEX IF NOT EXISTS idx_devcmd_status_expires ON jarvis_device_commands (status, expires_at);
 """
 
 
 def _utcnow_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def _ns_of(user) -> str:
+    """Namespace for a UserIdentity or a bare namespace string (bridge)."""
+    if isinstance(user, str):
+        return user
+    return resolve_user(user).namespace
+
+
+def _now_dt() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def _iso(value) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, datetime.datetime):
+        return value.isoformat()
+    return str(value)
+
+
+def _parse_dt(value) -> Optional[datetime.datetime]:
+    if value is None:
+        return None
+    if isinstance(value, datetime.datetime):
+        return value if value.tzinfo else value.replace(tzinfo=datetime.timezone.utc)
+    try:
+        parsed = datetime.datetime.fromisoformat(str(value))
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=datetime.timezone.utc)
+    except Exception:
+        return None
+
+
+def _read_json_list(path: Path) -> List[Dict[str, Any]]:
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _write_json_file(path: Path, data: Any, secure: bool = False) -> None:
+    """Write a JSON file; ``secure`` writes with mode 0600 (device secrets
+    hashes / pairing-code hashes must not be world-readable)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+    if secure:
+        import os
+
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(payload)
+    else:
+        path.write_bytes(payload)
+
+
+def _device_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "id": str(row["id"]),
+        "user_ns": row.get("user_ns"),
+        "name": row.get("name"),
+        "device_type": row.get("device_type"),
+        "platform": row.get("platform"),
+        "app_version": row.get("app_version"),
+        "status": row.get("status"),
+        "token_hash": row.get("token_hash"),
+        "token_hint": row.get("token_hint"),
+        "last_seen_at": _iso(row.get("last_seen_at")),
+        "created_at": _iso(row.get("created_at")),
+        "updated_at": _iso(row.get("updated_at")),
+    }
+
+
+def _command_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    args = row.get("arguments")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except Exception:
+            args = {}
+    return {
+        "id": str(row["id"]),
+        "user_ns": row.get("user_ns"),
+        "device_id": str(row["device_id"]),
+        "command_type": row.get("command_type"),
+        "arguments": args if isinstance(args, dict) else {},
+        "requires_confirmation": bool(row.get("requires_confirmation")),
+        "status": row.get("status"),
+        "result_output": row.get("result_output"),
+        "result_error": row.get("result_error"),
+        "created_at": _iso(row.get("created_at")),
+        "updated_at": _iso(row.get("updated_at")),
+        "delivered_at": _iso(row.get("delivered_at")),
+        "completed_at": _iso(row.get("completed_at")),
+        "expires_at": _iso(row.get("expires_at")),
+    }
+
+
+def _paths_for(user):
+    """UserPaths for a UserIdentity or a bare namespace string (bridge)."""
+    if not isinstance(user, str):
+        return user_paths(user)
+    from app.core.user_context import LOCAL_OWNER, UserPaths
+
+    if user == LOCAL_OWNER.sub:
+        return user_paths(LOCAL_OWNER)
+    data_dir = settings.DATA_DIR / "users" / user
+    return UserPaths(
+        workspace_dir=settings.WORKSPACE_DIR / "users" / user,
+        notes_dir=settings.NOTES_DIR / "users" / user,
+        screenshots_dir=settings.SCREENSHOTS_DIR / "users" / user,
+        data_dir=data_dir,
+        backups_dir=settings.BACKUPS_DIR / "users" / user,
+        reminders_file=data_dir / "reminders.json",
+        memories_file=data_dir / "memories.json",
+        action_log_file=settings.DATA_DIR / "users" / user / "actions.jsonl",
+        chat_history_file=data_dir / "chat_history.jsonl",
+        gemini_key_file=data_dir / "gemini_key.enc",
+        gemini_key_meta_file=data_dir / "gemini_key_meta.json",
+        google_tokens_file=data_dir / "google_tokens.enc",
+        google_tokens_meta_file=data_dir / "google_tokens_meta.json",
+        devices_file=data_dir / "devices.json",
+        device_commands_file=data_dir / "device_commands.json",
+        device_pairing_codes_file=data_dir / "device_pairing_codes.json",
+    )
+
+
+_DEVICE_OPEN_STATUSES = ("pending_confirmation", "queued", "delivered")
 
 
 class UserStore:
@@ -231,6 +409,73 @@ class UserStore:
 
     # -- whole-account wipe / export helpers --
     def clear_all_user_data(self, user: UserIdentity) -> Dict[str, int]:
+        raise NotImplementedError
+
+    # -- Universal Phase 1: paired devices + device commands --
+    # ``user`` is a UserIdentity (signed-in routes) or a bare namespace
+    # string (the bridge, which only knows user_ns from its token-hash
+    # lookup). Every method scopes by that namespace; cross-user lookups
+    # return None, never another user's row.
+    def create_pairing_code(self, user) -> Dict[str, Any]:
+        raise NotImplementedError
+
+    def consume_pairing_code(self, code: str) -> Optional[str]:
+        """Atomically consume a pairing code; returns its user_ns, or None
+        when the code is unknown, expired, or already used."""
+        raise NotImplementedError
+
+    def register_device(self, user, name: str, device_type: str,
+                        platform: Optional[str], app_version: Optional[str],
+                        token_hash: str, token_hint: Optional[str]) -> Dict[str, Any]:
+        raise NotImplementedError
+
+    def list_devices(self, user) -> List[Dict[str, Any]]:
+        raise NotImplementedError
+
+    def get_device(self, user, device_id: str) -> Optional[Dict[str, Any]]:
+        raise NotImplementedError
+
+    def get_device_by_token_hash(self, token_hash: str) -> Optional[Dict[str, Any]]:
+        """Only cross-user lookup: returns user_ns + device_id + status."""
+        raise NotImplementedError
+
+    def approve_device(self, user, device_id: str) -> Optional[Dict[str, Any]]:
+        raise NotImplementedError
+
+    def delete_device(self, user, device_id: str) -> bool:
+        raise NotImplementedError
+
+    def touch_device_last_seen(self, user, device_id: str) -> Optional[Dict[str, Any]]:
+        raise NotImplementedError
+
+    def enqueue_command(self, user, device_id: str, command_type: str,
+                        arguments: Dict[str, Any], requires_confirmation: bool) -> Dict[str, Any]:
+        raise NotImplementedError
+
+    def list_commands(self, user, device_id: Optional[str] = None,
+                      status: Optional[str] = None, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+        raise NotImplementedError
+
+    def get_command(self, user, command_id: str) -> Optional[Dict[str, Any]]:
+        raise NotImplementedError
+
+    def claim_pending_commands(self, user, device_id: str) -> List[Dict[str, Any]]:
+        """Atomically claim up to 10 queued commands (oldest first) as
+        delivered; also lazily expires stale rows and touches last_seen."""
+        raise NotImplementedError
+
+    def confirm_command(self, user, command_id: str, approve: bool) -> Optional[Dict[str, Any]]:
+        raise NotImplementedError
+
+    def cancel_command(self, user, command_id: str) -> Optional[Dict[str, Any]]:
+        raise NotImplementedError
+
+    def report_command_result(self, user, device_id: str, command_id: str,
+                              status: str, output: Optional[str],
+                              error: Optional[str]) -> Optional[Dict[str, Any]]:
+        raise NotImplementedError
+
+    def cancel_open_commands_for_device(self, user, device_id: str) -> int:
         raise NotImplementedError
 
 
@@ -425,16 +670,288 @@ class FileUserStore(UserStore):
                 removed = True
         return removed
 
+    # -- Universal Phase 1: devices / pairing codes / commands (files) --
+    # One JSON list per user under data/users/<ns>/; the devices file
+    # (which holds token hashes) is written 0600. Pairing-code lookup by
+    # code alone is global, so consume scans every user's pairing file.
+    def create_pairing_code(self, user):
+        from app.core.devices import generate_pairing_code, hash_pairing_code
+
+        paths = _paths_for(user)
+        codes = _read_json_list(paths.device_pairing_codes_file)
+        now = _now_dt()
+        for c in codes:
+            if not c.get("used") and (_parse_dt(c.get("expires_at")) or now) > now:
+                c["used"] = True
+        code = generate_pairing_code()
+        rec = {
+            "id": str(uuid.uuid4()),
+            "user_ns": _ns_of(user),
+            "code_hash": hash_pairing_code(code),
+            "expires_at": (now + datetime.timedelta(seconds=settings.REMOTE_PAIRING_CODE_TIMEOUT_SECONDS)).isoformat(),
+            "used": False,
+            "created_at": now.isoformat(),
+        }
+        codes.append(rec)
+        _write_json_file(paths.device_pairing_codes_file, codes, secure=True)
+        return {"pairing_code": code,
+                "expires_in_seconds": settings.REMOTE_PAIRING_CODE_TIMEOUT_SECONDS,
+                "expires_at": rec["expires_at"]}
+
+    def _pairing_files(self) -> List[Path]:
+        files = []
+        users_dir = settings.DATA_DIR / "users"
+        if users_dir.exists():
+            files.extend(sorted(users_dir.glob("*/device_pairing_codes.json")))
+        local = settings.DATA_DIR / "device_pairing_codes.json"
+        if local.exists():
+            files.append(local)
+        return files
+
+    def consume_pairing_code(self, code):
+        from app.core.devices import hash_pairing_code
+
+        wanted = hash_pairing_code(code)
+        now = _now_dt()
+        for path in self._pairing_files():
+            codes = _read_json_list(path)
+            changed = False
+            for c in codes:
+                if (c.get("code_hash") == wanted and not c.get("used")
+                        and (_parse_dt(c.get("expires_at")) or now) > now):
+                    c["used"] = True
+                    changed = True
+                    _write_json_file(path, codes, secure=True)
+                    return c.get("user_ns")
+            if changed:
+                _write_json_file(path, codes, secure=True)
+        return None
+
+    def register_device(self, user, name, device_type, platform, app_version, token_hash, token_hint):
+        paths = _paths_for(user)
+        devices = _read_json_list(paths.devices_file)
+        if any(d.get("name") == name for d in devices):
+            raise ValueError(f"A device named '{name}' is already paired.")
+        if any(d.get("token_hash") == token_hash for d in devices):
+            raise ValueError("Device secret collision; please pair again.")
+        now = _utcnow_iso()
+        rec = {
+            "id": str(uuid.uuid4()), "user_ns": _ns_of(user), "name": name,
+            "device_type": device_type, "platform": platform,
+            "app_version": app_version, "status": "pending",
+            "token_hash": token_hash, "token_hint": token_hint,
+            "last_seen_at": None, "created_at": now, "updated_at": now,
+        }
+        devices.append(rec)
+        _write_json_file(paths.devices_file, devices, secure=True)
+        return _device_row(rec)
+
+    def list_devices(self, user):
+        devices = _read_json_list(_paths_for(user).devices_file)
+        return [_device_row(d) for d in sorted(devices, key=lambda d: d.get("created_at") or "")]
+
+    def get_device(self, user, device_id):
+        for d in _read_json_list(_paths_for(user).devices_file):
+            if str(d.get("id")) == str(device_id):
+                return _device_row(d)
+        return None
+
+    def get_device_by_token_hash(self, token_hash):
+        # Global scan: the bridge presents a secret, not a user.
+        files = []
+        users_dir = settings.DATA_DIR / "users"
+        if users_dir.exists():
+            files.extend(sorted(users_dir.glob("*/devices.json")))
+        local = settings.DATA_DIR / "devices.json"
+        if local.exists():
+            files.append(local)
+        for path in files:
+            for d in _read_json_list(path):
+                if d.get("token_hash") == token_hash:
+                    return {"user_ns": d.get("user_ns"), "device_id": str(d.get("id")),
+                            "status": d.get("status")}
+        return None
+
+    def approve_device(self, user, device_id):
+        paths = _paths_for(user)
+        devices = _read_json_list(paths.devices_file)
+        for d in devices:
+            if str(d.get("id")) == str(device_id):
+                if d.get("status") != "pending":
+                    return None
+                d["status"] = "approved"
+                d["updated_at"] = _utcnow_iso()
+                _write_json_file(paths.devices_file, devices, secure=True)
+                return _device_row(d)
+        return None
+
+    def delete_device(self, user, device_id):
+        paths = _paths_for(user)
+        devices = _read_json_list(paths.devices_file)
+        kept = [d for d in devices if str(d.get("id")) != str(device_id)]
+        if len(kept) == len(devices):
+            return False
+        _write_json_file(paths.devices_file, kept, secure=True)
+        self.cancel_open_commands_for_device(user, device_id)
+        return True
+
+    def touch_device_last_seen(self, user, device_id):
+        paths = _paths_for(user)
+        devices = _read_json_list(paths.devices_file)
+        for d in devices:
+            if str(d.get("id")) == str(device_id):
+                d["last_seen_at"] = _utcnow_iso()
+                d["updated_at"] = d["last_seen_at"]
+                _write_json_file(paths.devices_file, devices, secure=True)
+                return _device_row(d)
+        return None
+
+    def _expire_file_commands(self, user, commands, now=None):
+        """Lazily expire open commands past expires_at. Returns True if changed."""
+        now = now or _now_dt()
+        changed = False
+        for c in commands:
+            if c.get("status") in _DEVICE_OPEN_STATUSES:
+                exp = _parse_dt(c.get("expires_at"))
+                if exp is not None and exp <= now:
+                    c["status"] = "expired"
+                    c["updated_at"] = now.isoformat()
+                    changed = True
+        return changed
+
+    def enqueue_command(self, user, device_id, command_type, arguments, requires_confirmation):
+        paths = _paths_for(user)
+        now = _now_dt()
+        rec = {
+            "id": str(uuid.uuid4()), "user_ns": _ns_of(user),
+            "device_id": str(device_id), "command_type": command_type,
+            "arguments": dict(arguments or {}),
+            "requires_confirmation": bool(requires_confirmation),
+            "status": "pending_confirmation" if requires_confirmation else "queued",
+            "result_output": None, "result_error": None,
+            "created_at": now.isoformat(), "updated_at": now.isoformat(),
+            "delivered_at": None, "completed_at": None,
+            "expires_at": (now + datetime.timedelta(seconds=settings.DEVICE_COMMAND_TTL_SECONDS)).isoformat(),
+        }
+        commands = _read_json_list(paths.device_commands_file)
+        commands.append(rec)
+        _write_json_file(paths.device_commands_file, commands, secure=True)
+        return _command_row(rec)
+
+    def list_commands(self, user, device_id=None, status=None, limit=None):
+        paths = _paths_for(user)
+        commands = _read_json_list(paths.device_commands_file)
+        if self._expire_file_commands(user, commands):
+            _write_json_file(paths.device_commands_file, commands, secure=True)
+        out = [c for c in commands if c.get("user_ns") == _ns_of(user)]
+        if device_id is not None:
+            out = [c for c in out if str(c.get("device_id")) == str(device_id)]
+        if status is not None:
+            out = [c for c in out if c.get("status") == status]
+        out.sort(key=lambda c: c.get("created_at") or "", reverse=True)
+        if limit is not None:
+            out = out[: max(0, int(limit))]
+        return [_command_row(c) for c in out]
+
+    def get_command(self, user, command_id):
+        paths = _paths_for(user)
+        commands = _read_json_list(paths.device_commands_file)
+        changed = self._expire_file_commands(user, commands)
+        for c in commands:
+            if str(c.get("id")) == str(command_id) and c.get("user_ns") == _ns_of(user):
+                if changed:
+                    _write_json_file(paths.device_commands_file, commands, secure=True)
+                return _command_row(c)
+        if changed:
+            _write_json_file(paths.device_commands_file, commands, secure=True)
+        return None
+
+    def claim_pending_commands(self, user, device_id):
+        paths = _paths_for(user)
+        commands = _read_json_list(paths.device_commands_file)
+        now = _now_dt()
+        self._expire_file_commands(user, commands, now=now)
+        due = [c for c in commands
+               if str(c.get("device_id")) == str(device_id)
+               and c.get("user_ns") == _ns_of(user)
+               and c.get("status") == "queued"]
+        due.sort(key=lambda c: c.get("created_at") or "")
+        claimed = due[:10]
+        for c in claimed:
+            c["status"] = "delivered"
+            c["delivered_at"] = now.isoformat()
+            c["updated_at"] = now.isoformat()
+        _write_json_file(paths.device_commands_file, commands, secure=True)
+        self.touch_device_last_seen(user, device_id)
+        return [_command_row(c) for c in claimed]
+
+    def confirm_command(self, user, command_id, approve):
+        paths = _paths_for(user)
+        commands = _read_json_list(paths.device_commands_file)
+        for c in commands:
+            if (str(c.get("id")) == str(command_id) and c.get("user_ns") == _ns_of(user)
+                    and c.get("status") == "pending_confirmation"):
+                c["status"] = "queued" if approve else "denied"
+                c["updated_at"] = _utcnow_iso()
+                _write_json_file(paths.device_commands_file, commands, secure=True)
+                return _command_row(c)
+        return None
+
+    def cancel_command(self, user, command_id):
+        paths = _paths_for(user)
+        commands = _read_json_list(paths.device_commands_file)
+        for c in commands:
+            if (str(c.get("id")) == str(command_id) and c.get("user_ns") == _ns_of(user)
+                    and c.get("status") in _DEVICE_OPEN_STATUSES):
+                c["status"] = "cancelled"
+                c["updated_at"] = _utcnow_iso()
+                _write_json_file(paths.device_commands_file, commands, secure=True)
+                return _command_row(c)
+        return None
+
+    def report_command_result(self, user, device_id, command_id, status, output, error):
+        from app.core.devices import RESULT_OUTPUT_MAX_CHARS
+
+        paths = _paths_for(user)
+        commands = _read_json_list(paths.device_commands_file)
+        for c in commands:
+            if (str(c.get("id")) == str(command_id) and c.get("user_ns") == _ns_of(user)
+                    and str(c.get("device_id")) == str(device_id)
+                    and c.get("status") == "delivered"):
+                c["status"] = status
+                c["result_output"] = (output or "")[:RESULT_OUTPUT_MAX_CHARS] if output else None
+                c["result_error"] = (error or "")[:RESULT_OUTPUT_MAX_CHARS] if error else None
+                c["completed_at"] = _utcnow_iso()
+                c["updated_at"] = c["completed_at"]
+                _write_json_file(paths.device_commands_file, commands, secure=True)
+                return _command_row(c)
+        return None
+
+    def cancel_open_commands_for_device(self, user, device_id):
+        paths = _paths_for(user)
+        commands = _read_json_list(paths.device_commands_file)
+        n = 0
+        for c in commands:
+            if (str(c.get("device_id")) == str(device_id)
+                    and c.get("user_ns") == _ns_of(user)
+                    and c.get("status") in _DEVICE_OPEN_STATUSES):
+                c["status"] = "cancelled"
+                c["updated_at"] = _utcnow_iso()
+                n += 1
+        if n:
+            _write_json_file(paths.device_commands_file, commands, secure=True)
+        return n
+
     # chat history (JSONL, one line per turn)
     def append_chat(self, user, role, content):
-        paths = user_paths(user)
+        paths = _paths_for(user)
         paths.data_dir.mkdir(parents=True, exist_ok=True)
         rec = {"role": role, "content": content, "created_at": _utcnow_iso()}
         with open(paths.chat_history_file, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
     def list_chat(self, user, limit=50):
-        p = user_paths(user).chat_history_file
+        p = _paths_for(user).chat_history_file
         if not p.exists():
             return []
         try:
@@ -453,7 +970,7 @@ class FileUserStore(UserStore):
 
     # action log (JSONL)
     def append_action(self, user, entry):
-        paths = user_paths(user)
+        paths = _paths_for(user)
         paths.action_log_file.parent.mkdir(parents=True, exist_ok=True)
         with open(paths.action_log_file, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
@@ -461,7 +978,7 @@ class FileUserStore(UserStore):
     def recent_actions(self, user, limit=50):
         # In-memory entries are the live source; the file is the durable one.
         # File backend: read the tail of the JSONL file.
-        p = user_paths(user).action_log_file
+        p = _paths_for(user).action_log_file
         if not p.exists():
             return []
         try:
@@ -491,7 +1008,7 @@ class FileUserStore(UserStore):
         return len(stamps)
 
     def clear_all_user_data(self, user):
-        paths = user_paths(user)
+        paths = _paths_for(user)
         counts = {"notes": 0, "reminders": 0, "memories": 0, "screenshots": 0, "chat": 0}
         if paths.notes_dir.exists():
             for fp in list(paths.notes_dir.glob("*.md")):
@@ -532,6 +1049,19 @@ class FileUserStore(UserStore):
         ns = resolve_user(user).namespace
         for key in [k for k in self._usage if k.startswith(f"{ns}:")]:
             self._usage.pop(key, None)
+        # Devices, pairing codes and commands are live access credentials:
+        # unlike the BYOK key / Google tokens, a wipe removes them, so a
+        # revoked device cannot keep polling after the user deletes data.
+        paths = _paths_for(user)
+        for label, path in (("devices", paths.devices_file),
+                            ("pairing_codes", paths.device_pairing_codes_file),
+                            ("device_commands", paths.device_commands_file)):
+            counts[label] = len(_read_json_list(path))
+            try:
+                if path.exists():
+                    path.unlink()
+            except Exception:
+                pass
         return counts
 
     # per-user settings (one JSON file per user under their data dir)
@@ -876,6 +1406,248 @@ class PostgresUserStore(UserStore):
         n = self._exec("DELETE FROM jarvis_google_tokens WHERE user_ns=%s", (user.namespace,))
         return n > 0
 
+    # -- Universal Phase 1: devices / pairing codes / commands (Postgres) --
+    def _ensure_user_row(self, ns: str) -> None:
+        self._exec(
+            "INSERT INTO jarvis_users (user_ns) VALUES (%s) ON CONFLICT (user_ns) DO NOTHING",
+            (ns,),
+        )
+
+    def create_pairing_code(self, user):
+        from app.core.devices import generate_pairing_code, hash_pairing_code
+
+        ns = _ns_of(user)
+        self._ensure_user_row(ns)
+        code = generate_pairing_code()
+        self._exec(
+            "UPDATE jarvis_device_pairing_codes SET used=TRUE "
+            "WHERE user_ns=%s AND used=FALSE AND expires_at > now()",
+            (ns,),
+        )
+        row = self._exec(
+            "INSERT INTO jarvis_device_pairing_codes (user_ns, code_hash, expires_at) "
+            "VALUES (%s, %s, now() + (%s || ' seconds')::interval) "
+            "RETURNING expires_at",
+            (ns, hash_pairing_code(code), str(settings.REMOTE_PAIRING_CODE_TIMEOUT_SECONDS)),
+            fetch_one=True,
+        )
+        return {"pairing_code": code,
+                "expires_in_seconds": settings.REMOTE_PAIRING_CODE_TIMEOUT_SECONDS,
+                "expires_at": _iso(row["expires_at"]) if row else None}
+
+    def consume_pairing_code(self, code):
+        from app.core.devices import hash_pairing_code
+
+        row = self._exec(
+            "UPDATE jarvis_device_pairing_codes SET used=TRUE "
+            "WHERE code_hash=%s AND used=FALSE AND expires_at > now() "
+            "RETURNING user_ns",
+            (hash_pairing_code(code),),
+            fetch_one=True,
+        )
+        return row["user_ns"] if row else None
+
+    def register_device(self, user, name, device_type, platform, app_version, token_hash, token_hint):
+        import psycopg
+
+        ns = _ns_of(user)
+        self._ensure_user_row(ns)
+        try:
+            row = self._exec(
+                "INSERT INTO jarvis_devices (user_ns, name, device_type, platform, "
+                "app_version, token_hash, token_hint) VALUES (%s, %s, %s, %s, %s, %s, %s) "
+                "RETURNING id, user_ns, name, device_type, platform, app_version, "
+                "status, token_hash, token_hint, last_seen_at, created_at, updated_at",
+                (ns, name, device_type, platform, app_version, token_hash, token_hint),
+                fetch_one=True,
+            )
+        except psycopg.errors.UniqueViolation as e:
+            raise ValueError(f"A device named '{name}' is already paired.") from e
+        return _device_row(row)
+
+    def list_devices(self, user):
+        rows = self._fetch(
+            "SELECT id, user_ns, name, device_type, platform, app_version, status, "
+            "token_hash, token_hint, last_seen_at, created_at, updated_at "
+            "FROM jarvis_devices WHERE user_ns=%s ORDER BY created_at",
+            (_ns_of(user),),
+        )
+        return [_device_row(r) for r in rows]
+
+    def get_device(self, user, device_id):
+        rows = self._fetch(
+            "SELECT id, user_ns, name, device_type, platform, app_version, status, "
+            "token_hash, token_hint, last_seen_at, created_at, updated_at "
+            "FROM jarvis_devices WHERE user_ns=%s AND id=%s",
+            (_ns_of(user), device_id),
+        )
+        return _device_row(rows[0]) if rows else None
+
+    def get_device_by_token_hash(self, token_hash):
+        rows = self._fetch(
+            "SELECT user_ns, id AS device_id, status FROM jarvis_devices WHERE token_hash=%s",
+            (token_hash,),
+        )
+        if not rows:
+            return None
+        return {"user_ns": rows[0]["user_ns"], "device_id": str(rows[0]["device_id"]),
+                "status": rows[0]["status"]}
+
+    def approve_device(self, user, device_id):
+        row = self._exec(
+            "UPDATE jarvis_devices SET status='approved', updated_at=now() "
+            "WHERE user_ns=%s AND id=%s AND status='pending' "
+            "RETURNING id, user_ns, name, device_type, platform, app_version, "
+            "status, token_hash, token_hint, last_seen_at, created_at, updated_at",
+            (_ns_of(user), device_id),
+            fetch_one=True,
+        )
+        return _device_row(row) if row else None
+
+    def delete_device(self, user, device_id):
+        self.cancel_open_commands_for_device(user, device_id)
+        n = self._exec("DELETE FROM jarvis_devices WHERE user_ns=%s AND id=%s",
+                       (_ns_of(user), device_id))
+        return (n or 0) > 0
+
+    def touch_device_last_seen(self, user, device_id):
+        row = self._exec(
+            "UPDATE jarvis_devices SET last_seen_at=now(), updated_at=now() "
+            "WHERE user_ns=%s AND id=%s "
+            "RETURNING id, user_ns, name, device_type, platform, app_version, "
+            "status, token_hash, token_hint, last_seen_at, created_at, updated_at",
+            (_ns_of(user), device_id),
+            fetch_one=True,
+        )
+        return _device_row(row) if row else None
+
+    def _expire_pg_commands(self, ns: str, device_id: Optional[str] = None) -> None:
+        sql = ("UPDATE jarvis_device_commands SET status='expired', updated_at=now() "
+               "WHERE user_ns=%s AND status IN ('pending_confirmation', 'queued', 'delivered') "
+               "AND expires_at <= now()")
+        params: list = [ns]
+        if device_id is not None:
+            sql += " AND device_id=%s"
+            params.append(device_id)
+        self._exec(sql, tuple(params))
+
+    def enqueue_command(self, user, device_id, command_type, arguments, requires_confirmation):
+        ns = _ns_of(user)
+        status = "pending_confirmation" if requires_confirmation else "queued"
+        row = self._exec(
+            "INSERT INTO jarvis_device_commands (user_ns, device_id, command_type, "
+            "arguments, requires_confirmation, status, expires_at) "
+            "VALUES (%s, %s, %s, %s::jsonb, %s, %s, now() + (%s || ' seconds')::interval) "
+            "RETURNING id, user_ns, device_id, command_type, arguments, "
+            "requires_confirmation, status, result_output, result_error, created_at, "
+            "updated_at, delivered_at, completed_at, expires_at",
+            (ns, device_id, command_type, json.dumps(arguments or {}),
+             bool(requires_confirmation), status, str(settings.DEVICE_COMMAND_TTL_SECONDS)),
+            fetch_one=True,
+        )
+        return _command_row(row)
+
+    def list_commands(self, user, device_id=None, status=None, limit=None):
+        ns = _ns_of(user)
+        self._expire_pg_commands(ns, device_id)
+        sql = ("SELECT id, user_ns, device_id, command_type, arguments, "
+               "requires_confirmation, status, result_output, result_error, created_at, "
+               "updated_at, delivered_at, completed_at, expires_at "
+               "FROM jarvis_device_commands WHERE user_ns=%s")
+        params: list = [ns]
+        if device_id is not None:
+            sql += " AND device_id=%s"
+            params.append(device_id)
+        if status is not None:
+            sql += " AND status=%s"
+            params.append(status)
+        sql += " ORDER BY created_at DESC"
+        if limit is not None:
+            sql += " LIMIT %s"
+            params.append(max(0, int(limit)))
+        return [_command_row(r) for r in self._fetch(sql, tuple(params))]
+
+    def get_command(self, user, command_id):
+        ns = _ns_of(user)
+        self._expire_pg_commands(ns)
+        rows = self._fetch(
+            "SELECT id, user_ns, device_id, command_type, arguments, "
+            "requires_confirmation, status, result_output, result_error, created_at, "
+            "updated_at, delivered_at, completed_at, expires_at "
+            "FROM jarvis_device_commands WHERE user_ns=%s AND id=%s",
+            (ns, command_id),
+        )
+        return _command_row(rows[0]) if rows else None
+
+    def claim_pending_commands(self, user, device_id):
+        ns = _ns_of(user)
+        self._expire_pg_commands(ns, str(device_id))
+        # Atomic claim: only rows still queued and unexpired flip to
+        # delivered, oldest first, max 10 — a second poll cannot see them.
+        rows = self._fetch(
+            "UPDATE jarvis_device_commands SET status='delivered', delivered_at=now(), "
+            "updated_at=now() WHERE id IN ("
+            "  SELECT id FROM jarvis_device_commands WHERE user_ns=%s AND device_id=%s "
+            "  AND status='queued' AND expires_at > now() ORDER BY created_at ASC LIMIT 10"
+            ") RETURNING id, user_ns, device_id, command_type, arguments, "
+            "requires_confirmation, status, result_output, result_error, created_at, "
+            "updated_at, delivered_at, completed_at, expires_at",
+            (ns, device_id),
+        )
+        self.touch_device_last_seen(ns, str(device_id))
+        return [_command_row(r) for r in rows]
+
+    def confirm_command(self, user, command_id, approve):
+        row = self._exec(
+            "UPDATE jarvis_device_commands SET status=%s, updated_at=now() "
+            "WHERE user_ns=%s AND id=%s AND status='pending_confirmation' "
+            "RETURNING id, user_ns, device_id, command_type, arguments, "
+            "requires_confirmation, status, result_output, result_error, created_at, "
+            "updated_at, delivered_at, completed_at, expires_at",
+            ("queued" if approve else "denied", _ns_of(user), command_id),
+            fetch_one=True,
+        )
+        return _command_row(row) if row else None
+
+    def cancel_command(self, user, command_id):
+        row = self._exec(
+            "UPDATE jarvis_device_commands SET status='cancelled', updated_at=now() "
+            "WHERE user_ns=%s AND id=%s AND status IN ('pending_confirmation', 'queued', 'delivered') "
+            "RETURNING id, user_ns, device_id, command_type, arguments, "
+            "requires_confirmation, status, result_output, result_error, created_at, "
+            "updated_at, delivered_at, completed_at, expires_at",
+            (_ns_of(user), command_id),
+            fetch_one=True,
+        )
+        return _command_row(row) if row else None
+
+    def report_command_result(self, user, device_id, command_id, status, output, error):
+        from app.core.devices import RESULT_OUTPUT_MAX_CHARS
+
+        row = self._exec(
+            "UPDATE jarvis_device_commands SET status=%s, "
+            "result_output=%s, result_error=%s, completed_at=now(), updated_at=now() "
+            "WHERE user_ns=%s AND device_id=%s AND id=%s AND status='delivered' "
+            "RETURNING id, user_ns, device_id, command_type, arguments, "
+            "requires_confirmation, status, result_output, result_error, created_at, "
+            "updated_at, delivered_at, completed_at, expires_at",
+            (status,
+             (output or "")[:RESULT_OUTPUT_MAX_CHARS] if output else None,
+             (error or "")[:RESULT_OUTPUT_MAX_CHARS] if error else None,
+             _ns_of(user), device_id, command_id),
+            fetch_one=True,
+        )
+        return _command_row(row) if row else None
+
+    def cancel_open_commands_for_device(self, user, device_id):
+        n = self._exec(
+            "UPDATE jarvis_device_commands SET status='cancelled', updated_at=now() "
+            "WHERE user_ns=%s AND device_id=%s "
+            "AND status IN ('pending_confirmation', 'queued', 'delivered')",
+            (_ns_of(user), device_id),
+        )
+        return n or 0
+
     # chat history
     def append_chat(self, user, role, content):
         self._exec(
@@ -960,7 +1732,10 @@ class PostgresUserStore(UserStore):
         counts: Dict[str, int] = {}
         for table, label in (("jarvis_notes", "notes"), ("jarvis_reminders", "reminders"),
                              ("jarvis_memories", "memories"), ("jarvis_chat_history", "chat"),
-                             ("jarvis_usage", "usage"), ("jarvis_action_log", "actions")):
+                             ("jarvis_usage", "usage"), ("jarvis_action_log", "actions"),
+                             ("jarvis_device_commands", "device_commands"),
+                             ("jarvis_devices", "devices"),
+                             ("jarvis_device_pairing_codes", "pairing_codes")):
             n = self._exec(f"DELETE FROM {table} WHERE user_ns=%s", (user.namespace,))
             counts[label] = n or 0
         counts["screenshots"] = 0  # screenshots cannot exist in cloud mode

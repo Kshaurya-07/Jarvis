@@ -145,6 +145,12 @@ class Settings(BaseSettings):
     PAIRING_RATE_LIMIT: int = 5  # Max 5 failed pairing attempts
     PAIRING_RATE_LIMIT_WINDOW_SECONDS: int = 60  # 60s window for pairing rate limit
 
+    # --- Universal Phase 1: paired devices + device commands -----------
+    # Device commands expire lazily (enforced at claim/list time; no cron).
+    DEVICE_COMMAND_TTL_SECONDS: int = 3600  # 1 hour for a queued command
+    DEVICE_MAX_PER_USER: int = 10  # Max paired devices per user
+    DEVICE_MAX_OPEN_COMMANDS_PER_DEVICE: int = 100  # Max open commands per device
+
     def resolve_paths(self) -> None:
         """Resolve and initialize runtime directories."""
         self.WORKSPACE_DIR = self.WORKSPACE_DIR.resolve()

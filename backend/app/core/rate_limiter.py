@@ -55,6 +55,15 @@ class AuthFailureRateLimiter:
         self._clean_expired(ip, now)
         self._failures[ip].append(now)
 
+    def record_attempt(self, request_or_ip: Any) -> None:
+        """Record a rate-limited attempt (e.g. a pairing-code generation).
+
+        Same bucket mechanics as record_failure: the limiter counts
+        attempts in the window, whatever their outcome. Used where the
+        action itself — not just its failure — must be throttled.
+        """
+        self.record_failure(request_or_ip)
+
     def is_rate_limited(self, request_or_ip: Any) -> Tuple[bool, int]:
         """
         Check if client is currently rate-limited.
@@ -94,3 +103,14 @@ class AuthFailureRateLimiter:
 
 # Global instance
 auth_rate_limiter = AuthFailureRateLimiter()
+
+# Universal Phase 1: device-bridge auth failures (a wrong device secret
+# counts like an auth failure) and device-pairing attempts (code
+# generation + pair-exchange, brute-force protection for 6-digit codes).
+# Separate buckets from auth_rate_limiter so device traffic never blocks
+# sign-in and vice versa.
+device_auth_rate_limiter = AuthFailureRateLimiter()
+device_pairing_rate_limiter = AuthFailureRateLimiter(
+    max_failures=settings.PAIRING_RATE_LIMIT,
+    window_seconds=settings.PAIRING_RATE_LIMIT_WINDOW_SECONDS,
+)

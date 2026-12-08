@@ -88,6 +88,12 @@ class UserPaths:
     gemini_key_meta_file: Path
     google_tokens_file: Path
     google_tokens_meta_file: Path
+    # Universal Phase 1: paired devices, device commands, pairing codes
+    # (file backend only; Postgres uses jarvis_devices /
+    # jarvis_device_commands / jarvis_device_pairing_codes).
+    devices_file: Path
+    device_commands_file: Path
+    device_pairing_codes_file: Path
 
 
 def user_paths(user: Optional[UserIdentity] = None) -> UserPaths:
@@ -113,6 +119,9 @@ def user_paths(user: Optional[UserIdentity] = None) -> UserPaths:
             gemini_key_meta_file=settings.DATA_DIR / "gemini_key_meta.json",
             google_tokens_file=settings.DATA_DIR / "google_tokens.enc",
             google_tokens_meta_file=settings.DATA_DIR / "google_tokens_meta.json",
+            devices_file=settings.DATA_DIR / "devices.json",
+            device_commands_file=settings.DATA_DIR / "device_commands.json",
+            device_pairing_codes_file=settings.DATA_DIR / "device_pairing_codes.json",
         )
     ns = u.namespace
     data_dir = settings.DATA_DIR / "users" / ns
@@ -130,4 +139,7 @@ def user_paths(user: Optional[UserIdentity] = None) -> UserPaths:
         gemini_key_meta_file=data_dir / "gemini_key_meta.json",
         google_tokens_file=data_dir / "google_tokens.enc",
         google_tokens_meta_file=data_dir / "google_tokens_meta.json",
+        devices_file=data_dir / "devices.json",
+        device_commands_file=data_dir / "device_commands.json",
+        device_pairing_codes_file=data_dir / "device_pairing_codes.json",
     )

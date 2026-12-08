@@ -30,13 +30,11 @@ def test_mobile_companion_served(client):
     assert 'id="sidebar"' in html
     assert 'id="menu-btn"' in html
     assert 'id="sidebar-back-btn"' in html
-    for nav_id in ("nav-chat", "nav-ideas", "nav-library", "nav-connectors", "nav-activity", "nav-settings"):
+    for nav_id in ("nav-chat", "nav-ideas", "nav-library", "nav-connectors", "nav-activity", "nav-devices", "nav-settings"):
         assert f'id="{nav_id}"' in html
-    for view_id in ("view-chat", "view-ideas", "view-library", "view-connectors", "view-activity", "view-settings"):
+    for view_id in ("view-chat", "view-ideas", "view-library", "view-connectors", "view-activity", "view-devices", "view-settings"):
         assert f'id="{view_id}"' in html
-    # Piece 1 has no Devices nav item or view (Devices is piece 3).
-    assert 'id="nav-devices"' not in html
-    assert 'id="view-devices"' not in html
+    # Piece 3 adds the Devices nav item and view (Universal Phase 1).
 
 
 def test_mobile_manifest_served(client):
@@ -59,8 +57,9 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell
-    assert "jarvis-mobile-v3" in sw_code
+    # Caches app shell (v4: Piece 3 Devices view — bump on each shell change
+    # so the new shell reaches users instead of the old cached one).
+    assert "jarvis-mobile-v4" in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -330,3 +329,70 @@ def test_mobile_wizard_three_steps(client):
     assert "jarvis_setup_dismissed" not in js
     assert "completeConnectorsStep" in js
     assert "wizard-step-3" in js
+
+
+def test_mobile_devices_view(client):
+    """Verify the Devices view (Universal Phase 1): pair a device, device
+    list, command composer, pending confirmations, recent commands —
+    plus the Settings 'Your devices' summary row."""
+    res = client.get("/mobile/")
+    assert res.status_code == 200
+    html = res.text
+
+    # Sidebar nav + view section exist; Settings is now view 07.
+    assert 'id="nav-devices"' in html
+    assert 'id="view-devices"' in html
+    assert 'data-view="devices"' in html
+    assert "Devices" in html
+    assert '<span class="eyebrow-num">07</span>' in html
+
+    # Pair a device: button + code display + bridge instructions.
+    assert 'id="pair-device-btn"' in html
+    assert 'id="pairing-code-display"' in html
+    assert 'id="pairing-code-value"' in html
+    assert 'id="pairing-code-regenerate-btn"' in html
+    assert "jarvis_bridge.py" in html
+
+    # Device list, command composer, confirmations, recent commands.
+    assert 'id="devices-status"' in html
+    assert 'id="devices-list"' in html
+    assert 'id="command-device-select"' in html
+    assert 'id="command-type-select"' in html
+    assert 'id="command-args"' in html
+    assert 'id="send-command-btn"' in html
+    assert 'id="device-pending-confirmations-list"' in html
+    assert 'id="device-commands-list"' in html
+    assert 'id="device-commands-refresh-btn"' in html
+    assert 'id="device-command-detail"' in html
+
+    # Settings "Your devices" summary row links to the Devices view.
+    assert 'id="settings-devices-summary"' in html
+    assert 'id="settings-devices-open-btn"' in html
+
+    js_res = client.get("/mobile/app.js")
+    assert js_res.status_code == 200
+    js = js_res.text
+
+    # SPA routing includes devices; loaders hit the real endpoints.
+    assert '"devices"' in js
+    assert "loadDevices" in js
+    assert "/api/devices" in js
+    assert "/api/devices/pairing-code" in js
+    assert "/api/commands" in js
+    assert "pending_confirmation" in js
+    # All nine Phase 1 allowlisted command types are offered.
+    for command_type in (
+        "ping", "get_battery_status", "get_storage_status",
+        "get_memory_status", "list_files", "read_text_file",
+        "create_note", "open_application", "capture_screenshot",
+    ):
+        assert command_type in js
+    # Gated types are flagged in the UI; approval is per command.
+    assert "needs approval" in js
+    assert "loadDevicesSummary" in js
+
+    css_res = client.get("/mobile/style.css")
+    assert css_res.status_code == 200
+    css = css_res.text
+    assert ".pairing-code-value" in css
+    assert ".result-output" in css

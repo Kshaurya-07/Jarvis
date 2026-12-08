@@ -1,6 +1,6 @@
 import sys
 import time
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from app import __version__
@@ -51,6 +51,19 @@ from app.api.schemas import (
     RemoteStopResponse,
     ApiKeyRequest,
     KeyStatusResponse,
+    DevicePairingCodeResponse,
+    DevicePairExchangeRequest,
+    DevicePairExchangeResponse,
+    DeviceResponse,
+    DeviceCommandCreateRequest,
+    DeviceCommandResponse,
+    DeviceCommandDetailResponse,
+    DeviceCommandConfirmRequest,
+    DeviceCommandResultRequest,
+    DeviceCommandResultResponse,
+    PendingDeviceCommandsResponse,
+    DeviceHeartbeatResponse,
+    NoteListItem,
 )
 from app.core.byok import (
     ByokError,
@@ -70,7 +83,24 @@ from app.core.session import (
 )
 from app.core.store import get_user_store, memory_enabled_for, set_memory_enabled
 from app.core.user_context import LOCAL_OWNER, UserIdentity, set_current_user
-from app.core.rate_limiter import auth_rate_limiter, get_client_ip
+from app.core.rate_limiter import (
+    auth_rate_limiter,
+    device_auth_rate_limiter,
+    device_pairing_rate_limiter,
+    get_client_ip,
+)
+from app.core.devices import (
+    DEVICE_COMMAND_ALLOWLIST,
+    DEVICE_TYPES,
+    DeviceIdentity,
+    generate_device_secret,
+    hash_device_secret,
+    hash_pairing_code,
+    requires_confirmation_for,
+    require_device,
+    token_hint_for_secret,
+    validate_device_command_args,
+)
 from app.core.remote_auth import remote_session_manager
 from app.core.browser_automation import (
     browser_manager,
@@ -1411,3 +1441,352 @@ async def restore_backup_endpoint(req: BackupRestoreRequest, user: UserIdentity 
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Restore failed: {e}")
 
 
+
+
+# --- Universal Phase 1: Paired Devices + Device Commands ---
+# A device is paired with a one-time 6-digit code, then talks to Jarvis
+# with its own device secret (never a Google JWT). Commands are
+# allowlisted server-side; gated commands wait for one explicit user
+# confirmation each. All ids are 404 (never 403) when they belong to
+# another user, so no endpoint leaks whether an id exists.
+
+def _device_public(row: Dict[str, Any]) -> DeviceResponse:
+    return DeviceResponse(
+        device_id=str(row["id"]),
+        name=row["name"],
+        device_type=row["device_type"],
+        platform=row.get("platform"),
+        status=row["status"],
+        token_hint=row.get("token_hint"),
+        last_seen_at=row.get("last_seen_at"),
+        created_at=row.get("created_at"),
+    )
+
+
+def _command_public(row: Dict[str, Any]) -> DeviceCommandResponse:
+    return DeviceCommandResponse(
+        command_id=str(row["id"]),
+        device_id=str(row["device_id"]),
+        command_type=row["command_type"],
+        arguments=row.get("arguments") or {},
+        status=row["status"],
+        requires_confirmation=bool(row.get("requires_confirmation")),
+        created_at=row.get("created_at"),
+        expires_at=row.get("expires_at"),
+    )
+
+
+def _command_detail(row: Dict[str, Any]) -> DeviceCommandDetailResponse:
+    base = _command_public(row)
+    return DeviceCommandDetailResponse(
+        **base.model_dump(),
+        result_output=row.get("result_output"),
+        result_error=row.get("result_error"),
+        delivered_at=row.get("delivered_at"),
+        completed_at=row.get("completed_at"),
+        updated_at=row.get("updated_at"),
+    )
+
+
+@router.post("/devices/pairing-code", response_model=DevicePairingCodeResponse,
+             status_code=status.HTTP_201_CREATED, tags=["Devices"])
+async def generate_device_pairing_code(
+    request: Request,
+    user: UserIdentity = Depends(require_user),
+) -> DevicePairingCodeResponse:
+    """Generate a one-time 6-digit pairing code (300 s). Issuing a new
+    code invalidates the previous active one. Rate-limited per IP."""
+    device_pairing_rate_limiter.check_request(request)
+    info = get_user_store().create_pairing_code(user)
+    device_pairing_rate_limiter.record_attempt(request)
+    return DevicePairingCodeResponse(
+        pairing_code=info["pairing_code"],
+        expires_in_seconds=info["expires_in_seconds"],
+    )
+
+
+@router.post("/devices/pair-exchange", response_model=DevicePairExchangeResponse,
+             status_code=status.HTTP_201_CREATED, tags=["Devices"])
+async def exchange_device_pairing_code(
+    req: DevicePairExchangeRequest,
+    request: Request,
+) -> DevicePairExchangeResponse:
+    """Public: a bridge exchanges a pairing code for a device secret.
+    The secret is returned exactly once — only its HMAC hash is stored.
+    The device starts 'pending' until the user approves it."""
+    device_pairing_rate_limiter.check_request(request)
+    if req.device_type not in DEVICE_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid device_type '{req.device_type}'. Allowed: {', '.join(sorted(DEVICE_TYPES))}.",
+        )
+    name = req.name.strip()
+    if not name:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Device name is required.")
+    store = get_user_store()
+    user_ns = store.consume_pairing_code(req.pairing_code)
+    if not user_ns:
+        device_pairing_rate_limiter.record_failure(request)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid, expired, or already used pairing code. Please generate a fresh code.",
+        )
+    if len(store.list_devices(user_ns)) >= settings.DEVICE_MAX_PER_USER:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Device limit reached ({settings.DEVICE_MAX_PER_USER} devices per user).",
+        )
+    secret = generate_device_secret()
+    try:
+        row = store.register_device(
+            user_ns, name, req.device_type,
+            (req.platform.strip() if req.platform else None),
+            (req.app_version.strip() if req.app_version else None),
+            hash_device_secret(secret), token_hint_for_secret(secret),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    return DevicePairExchangeResponse(
+        device_id=str(row["id"]),
+        name=row["name"],
+        device_type=row["device_type"],
+        status=row["status"],
+        device_secret=secret,
+        created_at=row.get("created_at"),
+    )
+
+
+@router.get("/devices", response_model=List[DeviceResponse], tags=["Devices"])
+async def list_devices_endpoint(user: UserIdentity = Depends(require_user)) -> List[DeviceResponse]:
+    """The caller's paired devices (public fields only)."""
+    return [_device_public(r) for r in get_user_store().list_devices(user)]
+
+
+@router.post("/devices/{device_id}/approve", response_model=DeviceResponse, tags=["Devices"])
+async def approve_device_endpoint(
+    device_id: str,
+    user: UserIdentity = Depends(require_user),
+) -> DeviceResponse:
+    """Approve a pending device so it may poll for commands. 404 when the
+    device is not yours, not found, or already approved."""
+    row = get_user_store().approve_device(user, device_id.strip())
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found.")
+    return _device_public(row)
+
+
+@router.delete("/devices/{device_id}", tags=["Devices"])
+async def delete_device_endpoint(
+    device_id: str,
+    user: UserIdentity = Depends(require_user),
+):
+    """Revoke a device: its secret stops working immediately and its open
+    commands are cancelled. 404 when the device is not yours."""
+    if not get_user_store().delete_device(user, device_id.strip()):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found.")
+    return {"deleted": True}
+
+
+@router.post("/devices/heartbeat", response_model=DeviceHeartbeatResponse, tags=["Devices"])
+async def device_heartbeat_endpoint(
+    device: DeviceIdentity = Depends(require_device),
+) -> DeviceHeartbeatResponse:
+    """Bridge heartbeat: refreshes last_seen_at. No approval needed."""
+    row = get_user_store().touch_device_last_seen(device.user_ns, device.device_id)
+    return DeviceHeartbeatResponse(last_seen_at=row.get("last_seen_at") if row else None)
+
+
+@router.post("/commands", response_model=DeviceCommandResponse,
+             status_code=status.HTTP_201_CREATED, tags=["Device Commands"])
+async def enqueue_command_endpoint(
+    req: DeviceCommandCreateRequest,
+    user: UserIdentity = Depends(require_user),
+) -> DeviceCommandResponse:
+    """Enqueue a command for one of the caller's devices. Unknown types
+    and bad arguments are 400; an unapproved device is 409; another
+    user's device is 404. requires_confirmation is computed server-side.
+    Caps: 100 open commands per device, 20 pending_confirmation per user."""
+    store = get_user_store()
+    device = store.get_device(user, req.device_id.strip())
+    if not device:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found.")
+    if device["status"] != "approved":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Device is not approved yet. Approve it before sending commands.",
+        )
+    if req.command_type not in DEVICE_COMMAND_ALLOWLIST:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unknown command type '{req.command_type}'. Allowed: {', '.join(sorted(DEVICE_COMMAND_ALLOWLIST))}.",
+        )
+    try:
+        validated = validate_device_command_args(req.command_type, req.arguments or {})
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    gated = requires_confirmation_for(req.command_type)
+    open_cmds = store.list_commands(user, device_id=str(device["id"]))
+    open_count = sum(1 for c in open_cmds
+                     if c["status"] in ("pending_confirmation", "queued", "delivered"))
+    if open_count >= settings.DEVICE_MAX_OPEN_COMMANDS_PER_DEVICE:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many open commands for this device ({settings.DEVICE_MAX_OPEN_COMMANDS_PER_DEVICE}).",
+        )
+    if gated:
+        pending_count = sum(
+            1 for c in store.list_commands(user, status="pending_confirmation")
+            if c["status"] == "pending_confirmation"
+        )
+        if pending_count >= 20:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many commands awaiting confirmation (20). Confirm or cancel some first.",
+            )
+    row = store.enqueue_command(user, str(device["id"]), req.command_type, validated, gated)
+    return _command_public(row)
+
+
+@router.get("/commands", response_model=List[DeviceCommandResponse], tags=["Device Commands"])
+async def list_commands_endpoint(
+    device_id: Optional[str] = Query(None, description="Only this device's commands."),
+    status_filter: Optional[str] = Query(None, alias="status", description="Filter by command status."),
+    limit: int = Query(50, ge=1, le=100),
+    user: UserIdentity = Depends(require_user),
+) -> List[DeviceCommandResponse]:
+    """The caller's commands, newest first. A device_id filter is
+    ownership-checked (another user's device is 404)."""
+    store = get_user_store()
+    if device_id is not None:
+        if not store.get_device(user, device_id.strip()):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found.")
+    rows = store.list_commands(user, device_id=device_id, status=status_filter, limit=limit)
+    return [_command_public(r) for r in rows]
+
+
+@router.get("/commands/{command_id}", response_model=DeviceCommandDetailResponse, tags=["Device Commands"])
+async def get_command_endpoint(
+    command_id: str,
+    user: UserIdentity = Depends(require_user),
+) -> DeviceCommandDetailResponse:
+    """One command with delivery/result detail. 404 when not yours."""
+    row = get_user_store().get_command(user, command_id.strip())
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Command not found.")
+    return _command_detail(row)
+
+
+@router.post("/commands/{command_id}/confirm", response_model=DeviceCommandDetailResponse, tags=["Device Commands"])
+async def confirm_command_endpoint(
+    command_id: str,
+    req: DeviceCommandConfirmRequest,
+    user: UserIdentity = Depends(require_user),
+) -> DeviceCommandDetailResponse:
+    """Approve (queues) or deny exactly one pending_confirmation command.
+    409 when the command is not awaiting confirmation. Deliberately
+    separate from the in-memory POST /api/confirm flow."""
+    store = get_user_store()
+    row = store.get_command(user, command_id.strip())
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Command not found.")
+    if row["status"] != "pending_confirmation":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Command is not awaiting confirmation (status: {row['status']}).",
+        )
+    updated = store.confirm_command(user, command_id.strip(), req.approve)
+    if not updated:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Command is not awaiting confirmation.")
+    return _command_detail(updated)
+
+
+@router.post("/commands/{command_id}/cancel", response_model=DeviceCommandDetailResponse, tags=["Device Commands"])
+async def cancel_command_endpoint(
+    command_id: str,
+    user: UserIdentity = Depends(require_user),
+) -> DeviceCommandDetailResponse:
+    """Cancel an open command. 409 when it is already terminal."""
+    store = get_user_store()
+    row = store.get_command(user, command_id.strip())
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Command not found.")
+    if row["status"] in ("succeeded", "failed", "expired", "cancelled", "denied"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Command is already {row['status']} and cannot be cancelled.",
+        )
+    updated = store.cancel_command(user, command_id.strip())
+    if not updated:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Command cannot be cancelled.")
+    return _command_detail(updated)
+
+
+@router.get("/devices/commands/pending", response_model=PendingDeviceCommandsResponse, tags=["Devices"])
+async def poll_pending_commands_endpoint(
+    device: DeviceIdentity = Depends(require_device),
+) -> PendingDeviceCommandsResponse:
+    """Bridge poll: atomically claims up to 10 queued commands (oldest
+    first) as delivered. 403 until the device is approved. Never returns
+    pending_confirmation commands. Also refreshes last_seen_at."""
+    if not device.is_approved:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="device_not_approved: this device has not been approved yet.",
+        )
+    rows = get_user_store().claim_pending_commands(device.user_ns, device.device_id)
+    return PendingDeviceCommandsResponse(commands=[
+        {"command_id": str(r["id"]), "command_type": r["command_type"],
+         "arguments": r.get("arguments") or {}, "enqueued_at": r.get("created_at")}
+        for r in rows
+    ])
+
+
+@router.post("/devices/commands/{command_id}/result", response_model=DeviceCommandResultResponse, tags=["Devices"])
+async def report_command_result_endpoint(
+    command_id: str,
+    req: DeviceCommandResultRequest,
+    device: DeviceIdentity = Depends(require_device),
+) -> DeviceCommandResultResponse:
+    """A bridge reports the outcome of a command it claimed. Only the
+    owning device, only from 'delivered' — anything else is 404/409.
+    Output is truncated to 4096 chars by the store."""
+    store = get_user_store()
+    row = store.get_command(device.user_ns, command_id.strip())
+    if not row or str(row["device_id"]) != device.device_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Command not found.")
+    if row["status"] != "delivered":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Command cannot accept a result in status '{row['status']}' (must be delivered).",
+        )
+    updated = store.report_command_result(
+        device.user_ns, device.device_id, command_id.strip(),
+        req.status, req.output, req.error,
+    )
+    if not updated:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Command cannot accept a result.")
+    return DeviceCommandResultResponse(command_id=str(updated["id"]), status=updated["status"])
+
+
+# --- Library view: read-only notes API ---
+
+@router.get("/notes", response_model=List[NoteListItem], tags=["Notes"])
+async def list_notes_endpoint(
+    limit: int = Query(50, ge=1, le=100),
+    user: UserIdentity = Depends(require_user),
+) -> List[NoteListItem]:
+    """The caller's notes for the Library view (read-only via API)."""
+    items = get_user_store().list_notes(user)[:limit]
+    return [NoteListItem(
+        filename=i["filename"], title=i.get("title") or i["filename"],
+        content=i.get("content") or "", modified_at=i.get("modified_at"),
+    ) for i in items]
+
+
+@router.get("/notes/search", tags=["Notes"])
+async def search_notes_endpoint(
+    q: str = Query(..., min_length=1, max_length=200),
+    user: UserIdentity = Depends(require_user),
+):
+    """Search the caller's notes (read-only via API)."""
+    return get_user_store().search_notes(user, q)

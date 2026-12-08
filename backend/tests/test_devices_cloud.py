@@ -1,0 +1,552 @@
+"""Universal Phase 1: paired devices + device commands, cloud mode.
+
+Security properties pinned here:
+* Pairing codes are 6-digit, single-active, single-use, 300 s TTL, and
+  only their SHA-256 hash is stored; brute force is rate-limited (429).
+* Device secrets are shown exactly once; only their HMAC-SHA256 hash is
+  stored — the secret string never appears in file/DB bytes.
+* Per-user isolation everywhere: another user's device/command ids are
+  404, never 403, and never visible in lists.
+* Device secrets and Google JWTs are not interchangeable either way.
+* Commands are allowlisted server-side; gated commands wait for one
+  explicit confirmation each and are never delivered by poll.
+* Revoke kills the secret immediately and cancels open commands.
+* Expiry is lazy: a past-expires_at command is never delivered.
+"""
+import json
+
+import pytest
+
+from app.core.config import settings
+from app.core.devices import hash_device_secret
+from app.core.rate_limiter import device_auth_rate_limiter, device_pairing_rate_limiter
+from app.core.session import create_session_token
+from app.core.store import get_user_store
+from app.core.user_context import UserIdentity, user_paths
+
+USER_A = UserIdentity(sub="google-oauth2|user-a", email="a@example.com", name="User A")
+USER_B = UserIdentity(sub="google-oauth2|user-b", email="b@example.com", name="User B")
+
+
+@pytest.fixture
+def cloud(monkeypatch):
+    """Cloud mode on (file store backend — DATABASE_URL stays None)."""
+    monkeypatch.setattr(settings, "CLOUD_MODE", True)
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _reset_device_limiters():
+    device_auth_rate_limiter.reset()
+    device_pairing_rate_limiter.reset()
+    yield
+    device_auth_rate_limiter.reset()
+    device_pairing_rate_limiter.reset()
+
+
+def _auth_headers(user: UserIdentity) -> dict:
+    return {"Authorization": f"Bearer {create_session_token(user)}"}
+
+
+def _device_headers(device_id: str, secret: str) -> dict:
+    return {"X-Device-Id": device_id, "Authorization": f"Bearer {secret}"}
+
+
+def _pairing_code(client, user: UserIdentity) -> str:
+    res = client.post("/api/devices/pairing-code", headers=_auth_headers(user))
+    assert res.status_code == 201, res.text
+    assert res.json()["expires_in_seconds"] == 300
+    return res.json()["pairing_code"]
+
+
+def _pair_device(client, user: UserIdentity, name: str = "Laptop",
+                 device_type: str = "laptop") -> dict:
+    code = _pairing_code(client, user)
+    res = client.post("/api/devices/pair-exchange", json={
+        "pairing_code": code, "name": name, "device_type": device_type,
+        "platform": "Windows 11", "app_version": "bridge-1.0",
+    })
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
+def _approved_device(client, user: UserIdentity, name: str = "Laptop"):
+    """Pair + approve a device; returns (device_id, secret)."""
+    paired = _pair_device(client, user, name=name)
+    res = client.post(f"/api/devices/{paired['device_id']}/approve",
+                      headers=_auth_headers(user))
+    assert res.status_code == 200, res.text
+    assert res.json()["status"] == "approved"
+    return paired["device_id"], paired["device_secret"]
+
+
+def _enqueue(client, user: UserIdentity, device_id: str, command_type: str,
+             arguments=None):
+    return client.post("/api/commands", headers=_auth_headers(user), json={
+        "device_id": device_id, "command_type": command_type,
+        "arguments": arguments or {},
+    })
+
+
+# --- auth gates ---
+
+def test_device_routes_require_sign_in(client, cloud):
+    assert client.get("/api/devices").status_code == 401
+    assert client.post("/api/devices/pairing-code").status_code == 401
+    assert client.post("/api/commands", json={
+        "device_id": "x", "command_type": "ping"}).status_code == 401
+    assert client.get("/api/commands").status_code == 401
+    assert client.get("/api/notes").status_code == 401
+    assert client.get("/api/devices/commands/pending").status_code == 401
+    assert client.post("/api/devices/heartbeat").status_code == 401
+
+
+# --- pairing codes ---
+
+def test_pairing_code_single_active(client, cloud):
+    code1 = _pairing_code(client, USER_A)
+    code2 = _pairing_code(client, USER_A)
+    assert code1 != code2
+    # The first code was invalidated by the second.
+    res = client.post("/api/devices/pair-exchange", json={
+        "pairing_code": code1, "name": "Old", "device_type": "laptop"})
+    assert res.status_code == 400
+    res = client.post("/api/devices/pair-exchange", json={
+        "pairing_code": code2, "name": "New", "device_type": "laptop"})
+    assert res.status_code == 201
+
+
+def test_pairing_code_bad_reused_and_expired(client, cloud):
+    res = client.post("/api/devices/pair-exchange", json={
+        "pairing_code": "000000", "name": "Nope", "device_type": "laptop"})
+    assert res.status_code == 400
+    code = _pairing_code(client, USER_A)
+    res = client.post("/api/devices/pair-exchange", json={
+        "pairing_code": code, "name": "One", "device_type": "laptop"})
+    assert res.status_code == 201
+    # Reuse of the same code fails.
+    res = client.post("/api/devices/pair-exchange", json={
+        "pairing_code": code, "name": "Two", "device_type": "laptop"})
+    assert res.status_code == 400
+    # Expired code fails.
+    code2 = _pairing_code(client, USER_A)
+    path = user_paths(USER_A).device_pairing_codes_file
+    codes = json.loads(path.read_text(encoding="utf-8"))
+    for c in codes:
+        c["expires_at"] = "2020-01-01T00:00:00+00:00"
+    path.write_text(json.dumps(codes), encoding="utf-8")
+    res = client.post("/api/devices/pair-exchange", json={
+        "pairing_code": code2, "name": "Late", "device_type": "laptop"})
+    assert res.status_code == 400
+
+
+def test_pairing_code_rate_limited(client, cloud):
+    for _ in range(5):
+        assert client.post("/api/devices/pairing-code",
+                           headers=_auth_headers(USER_A)).status_code == 201
+    res = client.post("/api/devices/pairing-code", headers=_auth_headers(USER_A))
+    assert res.status_code == 429
+    # Failed exchanges count too: 5 bad codes -> 429.
+    device_pairing_rate_limiter.reset()
+    for _ in range(5):
+        assert client.post("/api/devices/pair-exchange", json={
+            "pairing_code": "000000", "name": "X", "device_type": "laptop"}).status_code == 400
+    res = client.post("/api/devices/pair-exchange", json={
+        "pairing_code": "000000", "name": "X", "device_type": "laptop"})
+    assert res.status_code == 429
+
+
+def test_pair_exchange_bad_device_type_keeps_code(client, cloud):
+    code = _pairing_code(client, USER_A)
+    res = client.post("/api/devices/pair-exchange", json={
+        "pairing_code": code, "name": "X", "device_type": "toaster"})
+    assert res.status_code == 400
+    # The code was not consumed by the rejected exchange.
+    res = client.post("/api/devices/pair-exchange", json={
+        "pairing_code": code, "name": "X", "device_type": "laptop"})
+    assert res.status_code == 201
+
+
+# --- device registry ---
+
+def test_pair_exchange_creates_pending_device_secret_once(client, cloud):
+    paired = _pair_device(client, USER_A, name="My Laptop")
+    assert paired["status"] == "pending"
+    secret = paired["device_secret"]
+    assert secret.startswith("devsec_")
+    # Only the HMAC hash is stored; the secret never appears in file bytes.
+    raw = user_paths(USER_A).devices_file.read_bytes()
+    assert secret.encode() not in raw
+    assert hash_device_secret(secret).encode() in raw
+    assert paired["device_secret"][-4:] == paired.get("device_secret", "")[-4:]
+    # List shows public fields only — no secret, no hash.
+    res = client.get("/api/devices", headers=_auth_headers(USER_A))
+    assert res.status_code == 200
+    assert len(res.json()) == 1
+    dev = res.json()[0]
+    assert dev["device_id"] == paired["device_id"]
+    assert dev["name"] == "My Laptop"
+    assert dev["token_hint"] == secret[-4:]
+    assert "device_secret" not in dev and "token_hash" not in dev
+
+
+def test_device_list_isolation(client, cloud):
+    _pair_device(client, USER_A, name="A-Laptop")
+    _pair_device(client, USER_B, name="B-Phone", device_type="phone")
+    names_a = [d["name"] for d in client.get("/api/devices", headers=_auth_headers(USER_A)).json()]
+    names_b = [d["name"] for d in client.get("/api/devices", headers=_auth_headers(USER_B)).json()]
+    assert names_a == ["A-Laptop"]
+    assert names_b == ["B-Phone"]
+
+
+def test_approve_only_owner_and_once(client, cloud):
+    paired = _pair_device(client, USER_A)
+    did = paired["device_id"]
+    # Another user cannot approve it (404, not 403 — no existence oracle).
+    assert client.post(f"/api/devices/{did}/approve",
+                       headers=_auth_headers(USER_B)).status_code == 404
+    assert client.post(f"/api/devices/{did}/approve",
+                       headers=_auth_headers(USER_A)).status_code == 200
+    # Re-approve is 404.
+    assert client.post(f"/api/devices/{did}/approve",
+                       headers=_auth_headers(USER_A)).status_code == 404
+    assert client.post("/api/devices/does-not-exist/approve",
+                       headers=_auth_headers(USER_A)).status_code == 404
+
+
+def test_device_cap_409(client, cloud):
+    code = _pairing_code(client, USER_A)
+    store = get_user_store()
+    for i in range(10):
+        store.register_device(USER_A, f"D{i}", "laptop", None, None,
+                              f"hash-{i}", f"hint{i}")
+    res = client.post("/api/devices/pair-exchange", json={
+        "pairing_code": code, "name": "Eleventh", "device_type": "laptop"})
+    assert res.status_code == 409
+
+
+def test_poll_403_before_approval_and_heartbeat(client, cloud):
+    paired = _pair_device(client, USER_A)
+    headers = _device_headers(paired["device_id"], paired["device_secret"])
+    res = client.get("/api/devices/commands/pending", headers=headers)
+    assert res.status_code == 403
+    assert "device_not_approved" in res.json()["detail"]
+    # Heartbeat works even while pending.
+    res = client.post("/api/devices/heartbeat", headers=headers)
+    assert res.status_code == 200
+    assert res.json()["last_seen_at"]
+
+
+# --- commands: enqueue ---
+
+def test_enqueue_unknown_type_400(client, cloud):
+    did, _ = _approved_device(client, USER_A)
+    res = _enqueue(client, USER_A, did, "run_shell", {"cmd": "rm -rf /"})
+    assert res.status_code == 400
+    res = _enqueue(client, USER_A, did, "delete_note", {"filename": "x.md"})
+    assert res.status_code == 400
+    res = _enqueue(client, USER_A, did, "open_application", {"app_name": "evil-app"})
+    assert res.status_code == 400
+    res = _enqueue(client, USER_A, did, "read_text_file", {})
+    assert res.status_code == 400
+
+
+def test_enqueue_gated_vs_readonly(client, cloud):
+    did, _ = _approved_device(client, USER_A)
+    res = _enqueue(client, USER_A, did, "create_note",
+                   {"title": "Hi", "content": "hello"})
+    assert res.status_code == 201
+    assert res.json()["status"] == "pending_confirmation"
+    assert res.json()["requires_confirmation"] is True
+    res = _enqueue(client, USER_A, did, "ping")
+    assert res.status_code == 201
+    assert res.json()["status"] == "queued"
+    assert res.json()["requires_confirmation"] is False
+
+
+def test_enqueue_other_user_device_404_and_unapproved_409(client, cloud):
+    did_a, _ = _approved_device(client, USER_A)
+    assert _enqueue(client, USER_B, did_a, "ping").status_code == 404
+    paired = _pair_device(client, USER_A, name="Pending")
+    assert _enqueue(client, USER_A, paired["device_id"], "ping").status_code == 409
+    assert _enqueue(client, USER_A, "does-not-exist", "ping").status_code == 404
+
+
+def test_pending_confirmation_cap_429(client, cloud):
+    did, _ = _approved_device(client, USER_A)
+    for i in range(20):
+        res = _enqueue(client, USER_A, did, "create_note",
+                       {"title": f"N{i}", "content": "x"})
+        assert res.status_code == 201, res.text
+    res = _enqueue(client, USER_A, did, "create_note",
+                   {"title": "N20", "content": "x"})
+    assert res.status_code == 429
+    # Read-only commands are not blocked by the confirmation cap.
+    assert _enqueue(client, USER_A, did, "ping").status_code == 201
+
+
+# --- commands: confirm / poll / result ---
+
+def test_confirm_approve_queues_deny_denies(client, cloud):
+    did, secret = _approved_device(client, USER_A)
+    gated = _enqueue(client, USER_A, did, "create_note",
+                     {"title": "T", "content": "c"}).json()
+    cid = gated["command_id"]
+    # Pending_confirmation is never delivered by poll.
+    res = client.get("/api/devices/commands/pending", headers=_device_headers(did, secret))
+    assert res.status_code == 200
+    assert res.json()["commands"] == []
+    # Approve -> queued -> poll delivers it.
+    res = client.post(f"/api/commands/{cid}/confirm", headers=_auth_headers(USER_A),
+                      json={"approve": True})
+    assert res.status_code == 200
+    assert res.json()["status"] == "queued"
+    res = client.get("/api/devices/commands/pending", headers=_device_headers(did, secret))
+    assert len(res.json()["commands"]) == 1
+    assert res.json()["commands"][0]["command_id"] == cid
+    # A second gated command, denied, never appears in poll.
+    gated2 = _enqueue(client, USER_A, did, "open_application",
+                      {"app_name": "notepad"}).json()
+    res = client.post(f"/api/commands/{gated2['command_id']}/confirm",
+                      headers=_auth_headers(USER_A), json={"approve": False})
+    assert res.json()["status"] == "denied"
+    res = client.get("/api/devices/commands/pending", headers=_device_headers(did, secret))
+    assert res.json()["commands"] == []
+
+
+def test_confirm_other_user_404_and_not_pending_409(client, cloud):
+    did, _ = _approved_device(client, USER_A)
+    gated = _enqueue(client, USER_A, did, "create_note",
+                     {"title": "T", "content": "c"}).json()
+    cid = gated["command_id"]
+    assert client.post(f"/api/commands/{cid}/confirm", headers=_auth_headers(USER_B),
+                       json={"approve": True}).status_code == 404
+    assert client.post(f"/api/commands/{cid}/cancel", headers=_auth_headers(USER_B)).status_code == 404
+    queued = _enqueue(client, USER_A, did, "ping").json()
+    assert client.post(f"/api/commands/{queued['command_id']}/confirm",
+                       headers=_auth_headers(USER_A), json={"approve": True}).status_code == 409
+    assert client.post(f"/api/commands/{queued['command_id']}/cancel",
+                       headers=_auth_headers(USER_A)).status_code == 200
+
+
+def test_poll_claims_once_and_marks_delivered(client, cloud):
+    did, secret = _approved_device(client, USER_A)
+    c1 = _enqueue(client, USER_A, did, "ping").json()
+    c2 = _enqueue(client, USER_A, did, "get_battery_status").json()
+    headers = _device_headers(did, secret)
+    res = client.get("/api/devices/commands/pending", headers=headers)
+    assert res.status_code == 200
+    claimed = res.json()["commands"]
+    assert [c["command_id"] for c in claimed] == [c1["command_id"], c2["command_id"]]
+    assert claimed[0]["command_type"] == "ping"
+    # Second poll is empty: no double delivery.
+    assert client.get("/api/devices/commands/pending", headers=headers).json()["commands"] == []
+    # Both are delivered now.
+    detail = client.get(f"/api/commands/{c1['command_id']}",
+                        headers=_auth_headers(USER_A)).json()
+    assert detail["status"] == "delivered"
+    assert detail["delivered_at"]
+
+
+def test_result_flow_and_errors(client, cloud):
+    did, secret = _approved_device(client, USER_A)
+    headers = _device_headers(did, secret)
+    cmd = _enqueue(client, USER_A, did, "ping").json()
+    cid = cmd["command_id"]
+    # Result on a queued (unclaimed) command -> 409.
+    res = client.post(f"/api/devices/commands/{cid}/result", headers=headers,
+                      json={"status": "succeeded", "output": "pong"})
+    assert res.status_code == 409
+    client.get("/api/devices/commands/pending", headers=headers)
+    res = client.post(f"/api/devices/commands/{cid}/result", headers=headers,
+                      json={"status": "succeeded", "output": "pong"})
+    assert res.status_code == 200
+    assert res.json() == {"command_id": cid, "status": "succeeded"}
+    detail = client.get(f"/api/commands/{cid}", headers=_auth_headers(USER_A)).json()
+    assert detail["status"] == "succeeded"
+    assert detail["result_output"] == "pong"
+    assert detail["completed_at"]
+    # A second result for the same command -> 409.
+    res = client.post(f"/api/devices/commands/{cid}/result", headers=headers,
+                      json={"status": "failed", "error": "again"})
+    assert res.status_code == 409
+    # Failed result path.
+    cmd2 = _enqueue(client, USER_A, did, "get_battery_status").json()
+    client.get("/api/devices/commands/pending", headers=headers)
+    res = client.post(f"/api/devices/commands/{cmd2['command_id']}/result",
+                      headers=headers, json={"status": "failed", "error": "no psutil"})
+    assert res.status_code == 200
+    detail = client.get(f"/api/commands/{cmd2['command_id']}",
+                        headers=_auth_headers(USER_A)).json()
+    assert detail["status"] == "failed"
+    assert detail["result_error"] == "no psutil"
+
+
+def test_result_truncated_to_4096(client, cloud):
+    did, secret = _approved_device(client, USER_A)
+    headers = _device_headers(did, secret)
+    cmd = _enqueue(client, USER_A, did, "ping").json()
+    client.get("/api/devices/commands/pending", headers=headers)
+    big = "x" * 9000
+    res = client.post(f"/api/devices/commands/{cmd['command_id']}/result",
+                      headers=headers, json={"status": "succeeded", "output": big})
+    assert res.status_code == 200
+    detail = client.get(f"/api/commands/{cmd['command_id']}",
+                        headers=_auth_headers(USER_A)).json()
+    assert len(detail["result_output"]) <= 4096
+
+
+def test_device2_cannot_report_device1_command(client, cloud):
+    did1, secret1 = _approved_device(client, USER_A, name="One")
+    did2, secret2 = _approved_device(client, USER_A, name="Two")
+    cmd = _enqueue(client, USER_A, did1, "ping").json()
+    client.get("/api/devices/commands/pending", headers=_device_headers(did1, secret1))
+    res = client.post(f"/api/devices/commands/{cmd['command_id']}/result",
+                      headers=_device_headers(did2, secret2),
+                      json={"status": "succeeded", "output": "forged"})
+    assert res.status_code == 404
+    # Device 1 can still report it.
+    res = client.post(f"/api/devices/commands/{cmd['command_id']}/result",
+                      headers=_device_headers(did1, secret1),
+                      json={"status": "succeeded", "output": "real"})
+    assert res.status_code == 200
+
+
+def test_secret_and_jwt_not_interchangeable(client, cloud):
+    did, secret = _approved_device(client, USER_A)
+    # A device secret is not a session JWT.
+    res = client.get("/api/devices", headers={"Authorization": f"Bearer {secret}"})
+    assert res.status_code == 401
+    # A Google JWT is not a device secret.
+    jwt = create_session_token(USER_A)
+    res = client.get("/api/devices/commands/pending",
+                     headers=_device_headers(did, jwt))
+    assert res.status_code == 401
+    res = client.post("/api/devices/heartbeat", headers=_device_headers(did, jwt))
+    assert res.status_code == 401
+
+
+def test_revoke_kills_secret_and_cancels_commands(client, cloud):
+    did, secret = _approved_device(client, USER_A)
+    cmd = _enqueue(client, USER_A, did, "ping").json()
+    headers = _device_headers(did, secret)
+    res = client.delete(f"/api/devices/{did}", headers=_auth_headers(USER_A))
+    assert res.status_code == 200
+    assert res.json() == {"deleted": True}
+    assert client.get("/api/devices/commands/pending", headers=headers).status_code == 401
+    assert client.post("/api/devices/heartbeat", headers=headers).status_code == 401
+    # The queued command was cancelled by the revoke.
+    detail = client.get(f"/api/commands/{cmd['command_id']}",
+                        headers=_auth_headers(USER_A)).json()
+    assert detail["status"] == "cancelled"
+    # Deleting someone else's device is 404.
+    did_b, _ = _approved_device(client, USER_B)
+    assert client.delete(f"/api/devices/{did_b}", headers=_auth_headers(USER_A)).status_code == 404
+
+
+def test_command_expiry_lazy(client, cloud):
+    did, secret = _approved_device(client, USER_A)
+    cmd = _enqueue(client, USER_A, did, "ping").json()
+    path = user_paths(USER_A).device_commands_file
+    cmds = json.loads(path.read_text(encoding="utf-8"))
+    for c in cmds:
+        c["expires_at"] = "2020-01-01T00:00:00+00:00"
+    path.write_text(json.dumps(cmds), encoding="utf-8")
+    res = client.get("/api/devices/commands/pending",
+                     headers=_device_headers(did, secret))
+    assert res.json()["commands"] == []
+    detail = client.get(f"/api/commands/{cmd['command_id']}",
+                        headers=_auth_headers(USER_A)).json()
+    assert detail["status"] == "expired"
+
+
+def test_command_list_isolation_and_filters(client, cloud):
+    did_a, _ = _approved_device(client, USER_A)
+    did_b, _ = _approved_device(client, USER_B)
+    _enqueue(client, USER_A, did_a, "ping")
+    _enqueue(client, USER_B, did_b, "ping")
+    mine = client.get("/api/commands", headers=_auth_headers(USER_A)).json()
+    assert len(mine) == 1
+    assert mine[0]["device_id"] == did_a
+    # Filtering by another user's device is 404.
+    assert client.get(f"/api/commands?device_id={did_b}",
+                      headers=_auth_headers(USER_A)).status_code == 404
+    filtered = client.get(f"/api/commands?device_id={did_a}",
+                          headers=_auth_headers(USER_A)).json()
+    assert len(filtered) == 1
+    assert client.get("/api/commands/does-not-exist",
+                      headers=_auth_headers(USER_A)).status_code == 404
+
+
+# --- store isolation (unit level) ---
+
+def test_store_isolation_unit(client, cloud):
+    store = get_user_store()
+    dev = store.register_device(USER_A, "Solo", "laptop", None, None,
+                                "hash-solo", "solo")
+    assert store.get_device(USER_B, dev["id"]) is None
+    assert store.list_devices(USER_B) == []
+    assert store.get_device_by_token_hash("hash-solo") == {
+        "user_ns": USER_A.namespace, "device_id": dev["id"], "status": "pending"}
+    assert store.get_device_by_token_hash("hash-nope") is None
+    cmd = store.enqueue_command(USER_A, dev["id"], "ping", {}, False)
+    assert store.get_command(USER_B, cmd["id"]) is None
+    assert store.list_commands(USER_B) == []
+    assert store.approve_device(USER_B, dev["id"]) is None
+    assert store.delete_device(USER_B, dev["id"]) is False
+
+
+def test_token_hash_round_trips_as_str(client, cloud):
+    """Regression: token_hash must stay a plain str in both backends —
+    no BYTEA column, no _decode_row special case needed for devices."""
+    from app.core.store import PostgresUserStore
+
+    row = PostgresUserStore._decode_row({
+        "user_ns": "user_abc", "token_hash": b"deadbeef-hash",
+        "token_hint": b"beef", "status": b"pending",
+    })
+    assert isinstance(row["token_hash"], str) and row["token_hash"] == "deadbeef-hash"
+    assert row["token_hint"] == "beef"
+    store = get_user_store()
+    dev = store.register_device(USER_A, "Str", "laptop", None, None,
+                                "hash-str", "str1")
+    assert isinstance(store.get_device(USER_A, dev["id"])["token_hash"], str)
+
+
+def test_clear_all_user_data_removes_devices(client, cloud):
+    store = get_user_store()
+    did, _ = _approved_device(client, USER_A)
+    _enqueue(client, USER_A, did, "ping")
+    _pairing_code(client, USER_A)
+    counts = store.clear_all_user_data(USER_A)
+    assert counts["devices"] == 1
+    assert counts["device_commands"] == 1
+    # Two code rows exist: one from pairing, one generated after (the
+    # first was invalidated but its row remains until wipe).
+    assert counts["pairing_codes"] == 2
+    assert store.list_devices(USER_A) == []
+    assert store.list_commands(USER_A) == []
+    # The other user is untouched.
+    did_b, _ = _approved_device(client, USER_B)
+    assert len(store.list_devices(USER_B)) == 1
+
+
+# --- notes endpoints (Library view) ---
+
+def test_notes_endpoints_isolated(client, cloud):
+    store = get_user_store()
+    store.create_note(USER_A, "Groceries", "milk and eggs")
+    store.create_note(USER_A, "Ideas", "build a robot")
+    store.create_note(USER_B, "Secrets", "not yours")
+    res = client.get("/api/notes", headers=_auth_headers(USER_A))
+    assert res.status_code == 200
+    titles = [n["title"] for n in res.json()]
+    assert "Groceries" in titles and "Ideas" in titles and "Secrets" not in titles
+    res = client.get("/api/notes?limit=1", headers=_auth_headers(USER_A))
+    assert len(res.json()) == 1
+    res = client.get("/api/notes/search?q=robot", headers=_auth_headers(USER_A))
+    assert res.status_code == 200
+    assert any(m["filename"].startswith("Ideas") for m in res.json())
+    res = client.get("/api/notes/search?q=robot", headers=_auth_headers(USER_B))
+    assert res.json() == []
+    assert client.get("/api/notes/search", headers=_auth_headers(USER_A)).status_code == 422

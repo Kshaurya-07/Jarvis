@@ -24,7 +24,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const drawerBackdrop = document.getElementById("drawer-backdrop");
   const sidebarItems = document.querySelectorAll(".sidebar-item");
   const views = document.querySelectorAll(".view");
-  const VIEWS = ["chat", "ideas", "library", "connectors", "activity", "settings"];
+  const VIEWS = ["chat", "ideas", "library", "connectors", "activity", "devices", "settings"];
   let currentView = "chat";
 
   // Activity view
@@ -1431,7 +1431,8 @@ document.addEventListener("DOMContentLoaded", () => {
     if (name === "library") loadLibraryTab(libraryTab);
     if (name === "connectors") loadConnectorsStatus();
     if (name === "activity") loadActivity();
-    if (name === "settings") loadDataBackups();
+    if (name === "devices") loadDevices();
+    if (name === "settings") { loadDataBackups(); loadDevicesSummary(); }
     if (name === "chat") chatStream.scrollTop = chatStream.scrollHeight;
   }
 
@@ -1892,6 +1893,515 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   if (refreshActionsBtn) refreshActionsBtn.addEventListener("click", loadActivity);
+
+  // --- Devices view: paired machines + command relay (Universal Phase 1) ---
+  // Backend endpoints in backend/app/api/routes.py: POST /api/devices/
+  // pairing-code, GET /api/devices, POST /api/devices/{id}/approve,
+  // DELETE /api/devices/{id}, POST /api/commands, GET /api/commands,
+  // GET /api/commands/{id}, POST /api/commands/{id}/confirm,
+  // POST /api/commands/{id}/cancel. All calls go through apiFetch.
+  // A device is paired with a one-time 6-digit code, starts pending, and
+  // only receives commands after the user approves it here. Commands are
+  // allowlisted server-side; gated types wait for one explicit approval
+  // each (pending_confirmation) and are never delivered unapproved.
+  const devicesStatusEl = document.getElementById("devices-status");
+  const devicesListEl = document.getElementById("devices-list");
+  const pairDeviceBtn = document.getElementById("pair-device-btn");
+  const pairingCodeDisplay = document.getElementById("pairing-code-display");
+  const pairingCodeValue = document.getElementById("pairing-code-value");
+  const pairingCodeExpiry = document.getElementById("pairing-code-expiry");
+  const pairingCodeRegenerateBtn = document.getElementById("pairing-code-regenerate-btn");
+  const pairingCodeStatus = document.getElementById("pairing-code-status");
+  const commandDeviceSelect = document.getElementById("command-device-select");
+  const commandTypeSelect = document.getElementById("command-type-select");
+  const commandArgsEl = document.getElementById("command-args");
+  const commandGatedNote = document.getElementById("command-gated-note");
+  const sendCommandBtn = document.getElementById("send-command-btn");
+  const commandStatusEl = document.getElementById("command-status");
+  const devicePendingList = document.getElementById("device-pending-confirmations-list");
+  const deviceCommandsList = document.getElementById("device-commands-list");
+  const deviceCommandsRefreshBtn = document.getElementById("device-commands-refresh-btn");
+  const deviceCommandDetail = document.getElementById("device-command-detail");
+  const deviceCommandDetailOutput = document.getElementById("device-command-detail-output");
+  const settingsDevicesSummary = document.getElementById("settings-devices-summary");
+  const settingsDevicesOpenBtn = document.getElementById("settings-devices-open-btn");
+
+  // The Phase 1 command allowlist, mirrored from
+  // backend/app/core/devices.py (DEVICE_COMMAND_ALLOWLIST). The server
+  // validates every command — this list is only the UI's menu.
+  const DEVICE_COMMAND_TYPES = [
+    { type: "ping", label: "Ping — check the device is reachable", gated: false, args: [] },
+    { type: "get_battery_status", label: "Battery status", gated: false, args: [] },
+    { type: "get_storage_status", label: "Storage status", gated: false, args: [{ key: "drive", label: "Drive", placeholder: "C:", optional: true }] },
+    { type: "get_memory_status", label: "Memory status", gated: false, args: [] },
+    { type: "list_files", label: "List files in the bridge workspace", gated: false, args: [{ key: "subfolder", label: "Subfolder (optional)", placeholder: "", optional: true }] },
+    { type: "read_text_file", label: "Read a text file", gated: false, args: [{ key: "filename", label: "Filename", placeholder: "notes/todo.md", required: true }] },
+    { type: "create_note", label: "Create a note on the device", gated: true, args: [{ key: "title", label: "Note title", placeholder: "Shopping list", required: true }, { key: "content", label: "Note text", placeholder: "", textarea: true }] },
+    { type: "open_application", label: "Open an application", gated: true, args: [{ key: "app_name", label: "Application", select: ["notepad", "calculator", "paint", "explorer", "cmd"], required: true }] },
+    { type: "capture_screenshot", label: "Capture a screenshot", gated: true, args: [] },
+  ];
+
+  const DEVICE_COMMAND_LABELS = {};
+  DEVICE_COMMAND_TYPES.forEach((c) => { DEVICE_COMMAND_LABELS[c.type] = c.label; });
+
+  let pairingCountdownTimer = null;
+
+  function setDevicesStatus(msg) {
+    if (devicesStatusEl) devicesStatusEl.textContent = msg || "";
+  }
+
+  function deviceStatusBadge(status) {
+    if (status === "approved") return '<span class="badge badge-green">Approved</span>';
+    if (status === "pending") return '<span class="badge badge-amber">Waiting for approval</span>';
+    return '<span class="badge badge-grey">' + escapeHtml(status || "Unknown") + "</span>";
+  }
+
+  function formatLastSeen(iso) {
+    if (!iso) return "Never seen";
+    try {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return "Never seen";
+      return "Last seen " + d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    } catch (_) { return "Never seen"; }
+  }
+
+  async function loadDevices() {
+    if (!devicesListEl) return;
+    if (!meState.authenticated) {
+      setDevicesStatus("Sign in with Google first — tap Settings, then Sign in with Google.");
+      devicesListEl.innerHTML = '<div class="empty-state">Sign in to see your paired devices.</div>';
+      if (devicePendingList) devicePendingList.innerHTML = '<div class="actions-empty">Sign in to see confirmations.</div>';
+      if (deviceCommandsList) deviceCommandsList.innerHTML = '<div class="actions-empty">Sign in to see commands.</div>';
+      return;
+    }
+    setDevicesStatus("Loading your devices…");
+    await Promise.all([
+      loadDevicesList(),
+      loadDevicePendingConfirmations(),
+      loadDeviceCommands(),
+    ]);
+    setDevicesStatus("");
+  }
+
+  async function loadDevicesList() {
+    if (!devicesListEl) return;
+    devicesListEl.innerHTML = '<div class="empty-state">Loading…</div>';
+    try {
+      const resp = await apiFetch("/api/devices", { cache: "no-store" });
+      if (resp.status === 401) {
+        devicesListEl.innerHTML = '<div class="empty-state">Sign in to see your paired devices.</div>';
+        renderCommandDeviceSelect([]);
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const devices = await resp.json();
+      renderDevices(Array.isArray(devices) ? devices : []);
+      renderCommandDeviceSelect(Array.isArray(devices) ? devices : []);
+    } catch (e) {
+      devicesListEl.innerHTML = '<div class="empty-state">Couldn\'t load your devices — please try again.</div>';
+    }
+  }
+
+  function renderDevices(devices) {
+    if (!devicesListEl) return;
+    if (devices.length === 0) {
+      devicesListEl.innerHTML = '<div class="empty-state">No devices paired yet. Pair your laptop above to send it commands from here.</div>';
+      return;
+    }
+    devicesListEl.innerHTML = "";
+    devices.forEach((device) => {
+      const card = document.createElement("div");
+      card.className = "card device-card";
+      const typeLabel = device.device_type ? device.device_type.charAt(0).toUpperCase() + device.device_type.slice(1) : "Device";
+      card.innerHTML =
+        '<div class="connector-head"><h4>' + escapeHtml(device.name || "Unnamed device") + "</h4>" + deviceStatusBadge(device.status) + "</div>" +
+        '<p class="settings-subtext">' + escapeHtml(typeLabel) +
+        (device.platform ? " · " + escapeHtml(device.platform) : "") +
+        " · " + escapeHtml(formatLastSeen(device.last_seen_at)) + "</p>" +
+        (device.token_hint ? '<p class="settings-subtext">Secret ends in …' + escapeHtml(device.token_hint) + "</p>" : "") +
+        '<div class="device-card-actions"></div>';
+      const actions = card.querySelector(".device-card-actions");
+      if (device.status === "pending") {
+        const approveBtn = document.createElement("button");
+        approveBtn.className = "btn-primary";
+        approveBtn.type = "button";
+        approveBtn.textContent = "Approve this device";
+        approveBtn.style.cssText = "width:100%; padding:0.5rem; border:none; cursor:pointer;";
+        approveBtn.addEventListener("click", () => approveDevice(device.device_id, approveBtn));
+        actions.appendChild(approveBtn);
+      }
+      const removeBtn = document.createElement("button");
+      removeBtn.className = "btn-secondary";
+      removeBtn.type = "button";
+      removeBtn.textContent = "Remove device";
+      removeBtn.style.cssText = "width:100%; margin-top:0.5rem; padding:0.5rem; cursor:pointer; color:#f87171; border-color:rgba(239,68,68,0.5);";
+      removeBtn.addEventListener("click", () => removeDevice(device.device_id, device.name));
+      actions.appendChild(removeBtn);
+      devicesListEl.appendChild(card);
+    });
+  }
+
+  function renderCommandDeviceSelect(devices) {
+    if (!commandDeviceSelect) return;
+    const approved = devices.filter((d) => d.status === "approved");
+    commandDeviceSelect.innerHTML = "";
+    if (approved.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "No approved devices yet";
+      commandDeviceSelect.appendChild(opt);
+    } else {
+      approved.forEach((device) => {
+        const opt = document.createElement("option");
+        opt.value = device.device_id;
+        opt.textContent = device.name + " (" + (device.device_type || "device") + ")";
+        commandDeviceSelect.appendChild(opt);
+      });
+    }
+    if (sendCommandBtn) sendCommandBtn.disabled = approved.length === 0;
+  }
+
+  async function approveDevice(deviceId, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const resp = await apiFetch("/api/devices/" + encodeURIComponent(deviceId) + "/approve", { method: "POST" });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(friendlyDetail(data.detail, "Couldn't approve that device — please try again."));
+      setDevicesStatus("Device approved — it can now receive commands.");
+      await loadDevicesList();
+    } catch (e) {
+      setDevicesStatus(e.message || "Couldn't approve that device — please try again.");
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function removeDevice(deviceId, name) {
+    if (!window.confirm("Remove '" + (name || "this device") + "'? Its secret stops working immediately and its open commands are cancelled. You can pair it again any time.")) return;
+    try {
+      const resp = await apiFetch("/api/devices/" + encodeURIComponent(deviceId), { method: "DELETE" });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(friendlyDetail(data.detail, "Couldn't remove that device — please try again."));
+      setDevicesStatus("Device removed.");
+      await loadDevices();
+    } catch (e) {
+      setDevicesStatus(e.message || "Couldn't remove that device — please try again.");
+    }
+  }
+
+  // --- Pairing code (one-time 6-digit code, 5 minutes) ---
+  function stopPairingCountdown() {
+    if (pairingCountdownTimer) { clearInterval(pairingCountdownTimer); pairingCountdownTimer = null; }
+  }
+
+  async function generatePairingCode() {
+    if (pairDeviceBtn) pairDeviceBtn.disabled = true;
+    if (pairingCodeStatus) pairingCodeStatus.textContent = "Generating a code…";
+    try {
+      const resp = await apiFetch("/api/devices/pairing-code", { method: "POST" });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(friendlyDetail(data.detail, "Couldn't generate a pairing code — please try again."));
+      if (!data.pairing_code) throw new Error("Couldn't generate a pairing code — please try again.");
+      if (pairingCodeValue) pairingCodeValue.textContent = data.pairing_code;
+      if (pairingCodeDisplay) pairingCodeDisplay.style.display = "block";
+      if (pairingCodeStatus) pairingCodeStatus.textContent = "";
+      const expiresIn = typeof data.expires_in_seconds === "number" ? data.expires_in_seconds : 300;
+      const deadline = Date.now() + expiresIn * 1000;
+      stopPairingCountdown();
+      const tick = () => {
+        const remaining = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+        if (pairingCodeExpiry) {
+          pairingCodeExpiry.textContent = remaining > 0
+            ? "Valid for " + Math.floor(remaining / 60) + ":" + String(remaining % 60).padStart(2, "0") + " — a new code invalidates this one"
+            : "Expired — generate a new code";
+        }
+        if (remaining <= 0) stopPairingCountdown();
+      };
+      tick();
+      pairingCountdownTimer = setInterval(tick, 1000);
+    } catch (e) {
+      if (pairingCodeStatus) pairingCodeStatus.textContent = e.message || "Couldn't generate a pairing code — please try again.";
+    } finally {
+      if (pairDeviceBtn) pairDeviceBtn.disabled = false;
+    }
+  }
+
+  if (pairDeviceBtn) pairDeviceBtn.addEventListener("click", generatePairingCode);
+  if (pairingCodeRegenerateBtn) pairingCodeRegenerateBtn.addEventListener("click", generatePairingCode);
+
+  // --- Command composer ---
+  function buildCommandTypeOptions() {
+    if (!commandTypeSelect) return;
+    DEVICE_COMMAND_TYPES.forEach((c) => {
+      const opt = document.createElement("option");
+      opt.value = c.type;
+      opt.textContent = c.label + (c.gated ? " (needs approval)" : "");
+      commandTypeSelect.appendChild(opt);
+    });
+  }
+  buildCommandTypeOptions();
+
+  function renderCommandArgs() {
+    if (!commandTypeSelect || !commandArgsEl) return;
+    const spec = DEVICE_COMMAND_TYPES.find((c) => c.type === commandTypeSelect.value) || DEVICE_COMMAND_TYPES[0];
+    if (commandGatedNote) commandGatedNote.style.display = spec.gated ? "block" : "none";
+    commandArgsEl.innerHTML = "";
+    spec.args.forEach((arg) => {
+      const group = document.createElement("div");
+      group.className = "form-group";
+      group.style.marginTop = "0.5rem";
+      const label = document.createElement("label");
+      label.setAttribute("for", "cmd-arg-" + arg.key);
+      label.style.cssText = "display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;";
+      label.textContent = arg.label + (arg.required ? "" : " (optional)");
+      group.appendChild(label);
+      let input;
+      if (arg.select) {
+        input = document.createElement("select");
+        arg.select.forEach((v) => {
+          const opt = document.createElement("option");
+          opt.value = v;
+          opt.textContent = v;
+          input.appendChild(opt);
+        });
+      } else if (arg.textarea) {
+        input = document.createElement("textarea");
+        input.rows = 3;
+      } else {
+        input = document.createElement("input");
+        input.type = "text";
+        input.placeholder = arg.placeholder || "";
+      }
+      input.id = "cmd-arg-" + arg.key;
+      input.dataset.argKey = arg.key;
+      input.className = "settings-input";
+      input.style.cssText = "width:100%; padding:0.5rem; background:#121215; border:1px solid var(--line); border-radius:6px; color:#f5f1e8; font-size:0.85rem;";
+      input.autocomplete = "off";
+      group.appendChild(input);
+      commandArgsEl.appendChild(group);
+    });
+  }
+
+  if (commandTypeSelect) {
+    commandTypeSelect.addEventListener("change", renderCommandArgs);
+    renderCommandArgs();
+  }
+
+  function collectCommandArgs() {
+    const spec = DEVICE_COMMAND_TYPES.find((c) => c.type === commandTypeSelect.value) || DEVICE_COMMAND_TYPES[0];
+    const args = {};
+    spec.args.forEach((arg) => {
+      const input = document.getElementById("cmd-arg-" + arg.key);
+      if (!input) return;
+      const value = (input.value || "").trim();
+      if (value) args[arg.key] = value;
+      else if (arg.required) throw new Error("Please fill in: " + arg.label + ".");
+    });
+    return args;
+  }
+
+  async function sendDeviceCommand() {
+    if (!commandDeviceSelect || !commandTypeSelect) return;
+    const deviceId = commandDeviceSelect.value;
+    if (!deviceId) {
+      if (commandStatusEl) commandStatusEl.textContent = "Approve a device first — only approved devices can receive commands.";
+      return;
+    }
+    let args;
+    try {
+      args = collectCommandArgs();
+    } catch (e) {
+      if (commandStatusEl) commandStatusEl.textContent = e.message;
+      return;
+    }
+    const commandType = commandTypeSelect.value;
+    if (sendCommandBtn) sendCommandBtn.disabled = true;
+    if (commandStatusEl) commandStatusEl.textContent = "Sending…";
+    try {
+      const resp = await apiFetch("/api/commands", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ device_id: deviceId, command_type: commandType, arguments: args }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(friendlyDetail(data.detail, "Couldn't send that command — please try again."));
+      if (data.status === "pending_confirmation") {
+        if (commandStatusEl) commandStatusEl.textContent = "Waiting for your approval — approve it below and the device will run it.";
+      } else {
+        if (commandStatusEl) commandStatusEl.textContent = "Sent — waiting for the device to run it…";
+        pollCommandUntilTerminal(data.command_id);
+      }
+      await loadDevicePendingConfirmations();
+      await loadDeviceCommands();
+    } catch (e) {
+      if (commandStatusEl) commandStatusEl.textContent = e.message || "Couldn't send that command — please try again.";
+    } finally {
+      if (sendCommandBtn) sendCommandBtn.disabled = false;
+    }
+  }
+
+  // Poll one command's detail until it reaches a terminal status
+  // (succeeded/failed/expired/cancelled/denied), then refresh the lists.
+  async function pollCommandUntilTerminal(commandId) {
+    const terminal = ["succeeded", "failed", "expired", "cancelled", "denied"];
+    for (let i = 0; i < 20; i++) {
+      await new Promise((r) => setTimeout(r, 3000));
+      try {
+        const resp = await apiFetch("/api/commands/" + encodeURIComponent(commandId), { cache: "no-store" });
+        if (!resp.ok) break;
+        const detail = await resp.json();
+        if (terminal.includes(detail.status)) {
+          if (commandStatusEl) {
+            commandStatusEl.textContent = detail.status === "succeeded"
+              ? "Done — see the result in Recent commands below."
+              : "Command " + detail.status + " — see Recent commands below.";
+          }
+          showCommandDetail(detail);
+          break;
+        }
+      } catch (_) { break; }
+    }
+    await loadDevicePendingConfirmations();
+    await loadDeviceCommands();
+  }
+
+  if (sendCommandBtn) sendCommandBtn.addEventListener("click", sendDeviceCommand);
+
+  // --- Pending device-command confirmations (one approval per command) ---
+  async function loadDevicePendingConfirmations() {
+    if (!devicePendingList) return;
+    devicePendingList.innerHTML = '<div class="actions-empty">Loading…</div>';
+    try {
+      const resp = await apiFetch("/api/commands?status=pending_confirmation&limit=20", { cache: "no-store" });
+      if (resp.status === 401) {
+        devicePendingList.innerHTML = '<div class="actions-empty">Sign in to see confirmations.</div>';
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const items = await resp.json();
+      if (!Array.isArray(items) || items.length === 0) {
+        devicePendingList.innerHTML = '<div class="actions-empty">Nothing waiting for approval.</div>';
+        return;
+      }
+      devicePendingList.innerHTML = "";
+      items.forEach((cmd) => {
+        const card = document.createElement("div");
+        card.className = "confirmation-card";
+        const label = DEVICE_COMMAND_LABELS[cmd.command_type] || cmd.command_type;
+        const argsSummary = cmd.arguments && Object.keys(cmd.arguments).length > 0
+          ? Object.entries(cmd.arguments).map(([k, v]) => k + ": " + String(v)).join(", ")
+          : "No arguments";
+        card.innerHTML =
+          "<h4>Device command needs approval</h4>" +
+          '<p class="confirmation-desc">' + escapeHtml(label) + "</p>" +
+          '<p class="confirmation-desc">' + escapeHtml(argsSummary) + "</p>" +
+          '<div class="confirmation-buttons">' +
+          '<button class="btn-confirm">Approve</button>' +
+          '<button class="btn-deny">Deny</button>' +
+          "</div>";
+        card.querySelector(".btn-confirm").addEventListener("click", () => resolveDeviceCommand(cmd.command_id, true, card));
+        card.querySelector(".btn-deny").addEventListener("click", () => resolveDeviceCommand(cmd.command_id, false, card));
+        devicePendingList.appendChild(card);
+      });
+    } catch (e) {
+      devicePendingList.innerHTML = '<div class="actions-empty">Couldn\'t load confirmations — please try again.</div>';
+    }
+  }
+
+  async function resolveDeviceCommand(commandId, approve, cardEl) {
+    try {
+      const resp = await apiFetch("/api/commands/" + encodeURIComponent(commandId) + "/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approve }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(friendlyDetail(data.detail, "Couldn't submit that confirmation — please try again."));
+      cardEl.innerHTML = '<p class="confirmation-desc"><strong>Command ' + (approve ? "approved" : "denied") + ".</strong>" + (approve ? " The device will run it next time it polls." : "") + "</p>";
+      if (approve) pollCommandUntilTerminal(commandId);
+      await loadDeviceCommands();
+    } catch (e) {
+      alert("Failed to submit confirmation: " + e.message);
+    }
+  }
+
+  // --- Recent device commands + result detail ---
+  async function loadDeviceCommands() {
+    if (!deviceCommandsList) return;
+    deviceCommandsList.innerHTML = '<div class="actions-empty">Loading…</div>';
+    try {
+      const resp = await apiFetch("/api/commands?limit=25", { cache: "no-store" });
+      if (resp.status === 401) {
+        deviceCommandsList.innerHTML = '<div class="actions-empty">Sign in to see commands.</div>';
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const items = await resp.json();
+      if (!Array.isArray(items) || items.length === 0) {
+        deviceCommandsList.innerHTML = '<div class="actions-empty">No commands sent yet.</div>';
+        return;
+      }
+      deviceCommandsList.innerHTML = "";
+      items.forEach((cmd) => {
+        const item = document.createElement("div");
+        item.className = "action-item";
+        const statusClass = cmd.status === "succeeded" ? "success" : (cmd.status === "failed" ? "failure" : "");
+        const label = DEVICE_COMMAND_LABELS[cmd.command_type] || cmd.command_type;
+        const timeStr = cmd.created_at ? new Date(cmd.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+        item.innerHTML =
+          '<div class="action-header">' +
+          '<span class="action-tool">' + escapeHtml(label) + "</span>" +
+          '<span class="action-status ' + statusClass + '">' + escapeHtml(cmd.status) + "</span>" +
+          "</div>" +
+          '<div class="action-time">' + escapeHtml(timeStr) + (cmd.requires_confirmation ? " · needed approval" : "") + "</div>";
+        item.style.cursor = "pointer";
+        item.addEventListener("click", async () => {
+          try {
+            const resp2 = await apiFetch("/api/commands/" + encodeURIComponent(cmd.command_id), { cache: "no-store" });
+            if (resp2.ok) showCommandDetail(await resp2.json());
+          } catch (_) {}
+        });
+        deviceCommandsList.appendChild(item);
+      });
+    } catch (e) {
+      deviceCommandsList.innerHTML = '<div class="actions-empty">Couldn\'t load commands — please try again.</div>';
+    }
+  }
+
+  function showCommandDetail(detail) {
+    if (!deviceCommandDetail || !deviceCommandDetailOutput) return;
+    const label = DEVICE_COMMAND_LABELS[detail.command_type] || detail.command_type;
+    let text = label + " — " + detail.status + "\n";
+    if (detail.result_output) text += "\n" + detail.result_output;
+    if (detail.result_error) text += "\nError: " + detail.result_error;
+    if (!detail.result_output && !detail.result_error) text += "\nNo result yet — the device hasn't reported back.";
+    deviceCommandDetailOutput.textContent = text;
+    deviceCommandDetail.style.display = "block";
+  }
+
+  if (deviceCommandsRefreshBtn) deviceCommandsRefreshBtn.addEventListener("click", () => { loadDevicePendingConfirmations(); loadDeviceCommands(); });
+
+  // --- Settings "Your devices" summary row (links to the Devices view) ---
+  async function loadDevicesSummary() {
+    if (!settingsDevicesSummary) return;
+    try {
+      const resp = await apiFetch("/api/devices", { cache: "no-store" });
+      if (resp.status === 401) {
+        settingsDevicesSummary.textContent = "Sign in to see your devices.";
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const devices = await resp.json();
+      const list = Array.isArray(devices) ? devices : [];
+      const approved = list.filter((d) => d.status === "approved").length;
+      settingsDevicesSummary.textContent = list.length === 0
+        ? "No devices paired yet."
+        : list.length + (list.length === 1 ? " device" : " devices") + " paired — " + approved + " approved.";
+    } catch (e) {
+      settingsDevicesSummary.textContent = "Couldn't check your devices — please try again.";
+    }
+  }
+
+  if (settingsDevicesOpenBtn) settingsDevicesOpenBtn.addEventListener("click", () => showView("devices"));
 
   // --- Initial view from the URL hash (deep links + back button) ---
   (function initViewFromHash() {

@@ -1593,3 +1593,33 @@ textarea.settings-input {
   .orb { animation: none !important; }
   * { transition-duration: 0.01ms !important; }
 }
+
+/* Devices view (Universal Phase 1): pairing code, device cards, results. */
+.pairing-code-value {
+  font-family: var(--font-mono);
+  font-size: 1.6rem;
+  font-weight: 600;
+  letter-spacing: 6px;
+  color: var(--accent);
+  margin: 0.5rem 0 0.25rem;
+}
+
+.device-card-actions {
+  margin-top: 0.75rem;
+}
+
+.result-output {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: #0a0a0e;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  margin: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  color: var(--text);
+}
