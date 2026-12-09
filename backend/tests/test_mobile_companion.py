@@ -57,11 +57,11 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v12: Piece 12 device controls — bump on each
+    # Caches app shell (v13: Piece 13 pause — bump on each
     # shell change so the new shell reaches users instead of the old
     # cached one).
-    assert "jarvis-mobile-v12" in sw_code
-    assert "jarvis-mobile-v11" not in sw_code
+    assert "jarvis-mobile-v13" in sw_code
+    assert "jarvis-mobile-v12" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -1204,3 +1204,163 @@ def test_mobile_companion_piece12_device_controls(client):
     assert ".device-controls" in css
     assert ".device-control-slider" in css
     assert "accent-color: var(--accent)" in css
+
+
+def test_mobile_companion_piece13_pause_spoken_reply(client):
+    """Verify Piece 13 (Pause — suspend and resume the spoken reply):
+    the chat fetch is never paused (it cannot be — one awaited request,
+    no resumable run state), only the spoken reply's DELIVERY is. While
+    speaking, Pause suspends the utterance at its exact position via
+    speechSynthesis.pause() and is shown only if the pause really took
+    effect (speechSynthesis.paused reads true). While thinking, Pause
+    holds the reply's delivery — the request keeps running and the
+    reply is shown as text, spoken on Resume. The Pause control appears
+    only when speech is involved (TTS on + speechSynthesis available).
+    The avatar gets a distinct frozen "paused" state that overrides
+    speaking/thinking but not listening, and Stop / a new send clear
+    the pause. If the utterance ends or is dropped while paused, the
+    paused state clears with no fake resume and no "task done"."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    # Presence: a real paused flag, set only when a pause took effect,
+    # with the two kinds (suspended utterance vs held reply delivery).
+    assert "let presencePaused = false;" in js
+    assert 'let pauseKind = null;' in js
+    assert "let heldReplyText = null;" in js
+    assert 'paused: "Paused"' in js
+    # Priority: listening > paused > speaking > thinking — paused
+    # overrides the two states it suspends, never listening.
+    assert js.index('isRecording ? "listening"') < js.index('presencePaused ? "paused"')
+    assert js.index('presencePaused ? "paused"') < js.index('presenceSpeaking ? "speaking"')
+    assert js.index('presenceSpeaking ? "speaking"') < js.index('presenceThinking ? "thinking"')
+    # Caption: plain "Paused" for a suspended utterance; a held reply
+    # says the reply is held — never that thinking stopped.
+    assert "function presencePausedCaption()" in js
+    assert '"Reply held — resume to hear it"' in js
+    assert '"Paused — reply will play on resume"' in js
+    assert "thinking paused" not in js.lower()
+    assert "pause the fetch" not in js.lower()
+    assert "suspend the request" not in js.lower()
+
+    # Pause / Resume entry points + the real Web Speech API calls.
+    assert "function pauseSpeech()" in js
+    assert "function resumeSpeech()" in js
+    assert "function clearPausedState()" in js
+    assert "window.speechSynthesis.pause()" in js
+    assert "window.speechSynthesis.resume()" in js
+    assert "window.speechSynthesis.paused" in js
+    # Pause is offered only where speech is involved.
+    assert "function speechPauseAvailable()" in js
+    pause_gate = js.split("function speechPauseAvailable()")[1].split("function refreshOperationBar()")[0]
+    assert "ttsToggle.checked" in pause_gate
+    assert '"speechSynthesis" in window' in pause_gate
+    # The pause is verified before any paused state is shown — a
+    # browser that ignores pause() must not produce a fake pause.
+    pause_fn = js.split("function pauseSpeech()")[1].split("function resumeSpeech()")[0]
+    assert "speechSynthesis.paused" in pause_fn
+    assert "pauseVerifyTimer" in pause_fn
+    assert "never show a fake paused state" in pause_fn
+    # The thinking case holds delivery only — the request is not
+    # touched (no abort, no claim it was suspended).
+    assert 'pauseKind = "held"' in pause_fn
+    assert "The request cannot be suspended" in pause_fn
+    assert "abort()" not in pause_fn
+    # Resume: speech continues from the same position (browser state,
+    # not re-spoken), with a watchdog so the UI never sticks in
+    # "Paused" if resume() does not restart speech.
+    resume_fn = js.split("function resumeSpeech()")[1].split('if (pauseBtn) pauseBtn.addEventListener("click", pauseSpeech);')[0]
+    assert "clearPausedState();" in resume_fn
+    assert "resumeWatchdogTimer" in resume_fn
+    assert "speakResponse(held)" in resume_fn
+    assert "continues from the same position" in resume_fn
+
+    # Operation bar: visible while thinking, speaking, or paused; the
+    # Pause button only while speaking/thinking with speech involved;
+    # Resume only while paused; honest labels for each paused case.
+    assert "function refreshOperationBar()" in js
+    bar_fn = js.split("function refreshOperationBar()")[1].split("function clearPausedState()")[0]
+    assert "presenceThinking || presenceSpeaking || presencePaused" in bar_fn
+    assert "speechPauseAvailable() && !presencePaused" in bar_fn
+    assert "(presenceSpeaking || presenceThinking)" in bar_fn
+    assert "Speaking reply…" in bar_fn
+    assert '"Reply held — resume to hear it."' in bar_fn
+    assert '"Paused — your reply will play when you resume."' in bar_fn
+    assert '"Speech paused — resume to continue from the same place."' in bar_fn
+    # The bar is refreshed from updatePresence, so speaking/paused
+    # changes (driven by utterance events) update it too.
+    assert "refreshOperationBar();" in js.split("function updatePresence()")[1].split("function setPresenceAttention")[0]
+    # setOperationActive no longer hides the bar outright — the bar
+    # stays up while the reply is being spoken.
+    assert "activeOpBar.style.display = \"none\";" not in js.split("function setOperationActive(active)")[1].split("// --- Stop / Pause Control ---")[0]
+
+    # Held reply: the reply arrives while paused, is shown as text,
+    # and is held for Resume instead of being spoken. Empty /
+    # cleaned-to-empty replies have nothing to hold — the pause clears
+    # and the turn completes normally.
+    send_fn = js.split("async function handleSendCommand()")[1].split("function setOperationActive(active)")[0]
+    assert "clearPausedState();" in send_fn
+    assert 'presencePaused && pauseKind === "held"' in send_fn
+    assert "heldReplyText = data.reply;" in send_fn
+    assert "if (!cleanSpeechText(data.reply))" in send_fn
+    assert "function cleanSpeechText(text)" in js
+    # A new send clears the pause AND cancels any spoken reply still
+    # in flight — a paused utterance must not sit frozen in the
+    # browser while the new turn runs (or forever, if it fails).
+    assert "window.speechSynthesis.cancel();" in send_fn
+    assert "presenceSpeaking = false;" in send_fn
+    # A held pause ends when no reply can ever arrive: a failed request,
+    # or a reply with nothing speakable (or TTS switched off mid-flight).
+    assert "No reply is coming, so a held pause ends here" in js
+    assert "if (presencePaused) clearPausedState();" in js
+
+    # Stop cancels everything, including a pause — and a stopped turn
+    # is never celebrated.
+    stop_fn = js.split('stopBtn.addEventListener("click"')[1].split("// --- Chat Message Rendering ---")[0]
+    assert "clearPausedState();" in stop_fn
+
+    # speakResponse: returns whether speech started; an utterance that
+    # ends (or errors, e.g. Chrome dropping a long-paused utterance)
+    # while paused clears the pause with no fake resume and no "task
+    # done" — the reply text is already in the chat.
+    speak_fn = js.split("function speakResponse(text)")[1].split("// --- Motion engine")[0]
+    assert "return false;" in speak_fn
+    assert "return true;" in speak_fn
+    assert "if (presencePaused) {" in speak_fn
+    assert "Chrome can drop a long-paused utterance" in speak_fn
+    assert "clearPausedState();" in speak_fn
+
+    # Served HTML: Pause / Resume buttons in the operation bar.
+    html_res = client.get("/mobile/")
+    assert html_res.status_code == 200
+    html = html_res.text
+    assert 'id="pause-btn"' in html
+    assert 'id="resume-btn"' in html
+    assert 'id="active-op-spinner"' in html
+    assert 'class="active-op-actions"' in html
+    assert ">Pause<" in html
+    assert ">Resume<" in html
+    assert ">Stop<" in html
+
+    # CSS: Pause / Resume buttons in the design system, and a distinct
+    # frozen paused avatar state (core stops moving but keeps its
+    # glow — held in place; rings dim; caption in primary text).
+    css_res = client.get("/mobile/style.css")
+    assert css_res.status_code == 200
+    css = css_res.text
+    assert ".pause-control-btn" in css
+    assert ".resume-control-btn" in css
+    assert ".active-op-actions" in css
+    assert '.presence[data-state="paused"]' in css
+    paused_section = css.split('.presence[data-state="paused"]', 1)[1].split("/* Word-timed")[0]
+    assert "animation: none" in paused_section
+    assert "var(--text-primary)" in paused_section
+    # No new keyframes: the paused state is stillness, not motion.
+    assert css.count("@keyframes presence-") == 6
+    # Reduced motion: the paused animations target .presence-ring /
+    # .presence-core / .presence-orbit, all switched off by the block.
+    reduced = css.split("prefers-reduced-motion")[1]
+    assert ".presence-ring" in reduced
+    assert ".presence-core" in reduced
+    assert ".presence-orbit" in reduced

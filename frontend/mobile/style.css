@@ -730,6 +730,60 @@ textarea.settings-input {
   background-color: var(--danger-hover);
 }
 
+/* Piece 13 (Pause): the bar's action group and the Pause / Resume
+   controls. Pause is neutral (it only holds the spoken reply); Resume
+   is the accent primary action. Both share the stop button's sizing so
+   the bar never shifts when they appear or disappear. */
+.active-op-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+#active-op-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.pause-control-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  min-height: 34px;
+  background-color: transparent;
+  color: var(--text-primary);
+  border: 1px solid var(--border-medium);
+  border-radius: var(--radius-sm);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pause-control-btn:hover {
+  background-color: var(--surface-2);
+}
+
+.resume-control-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  min-height: 34px;
+  background-color: var(--accent);
+  color: white;
+  border: none;
+  border-radius: var(--radius-sm);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.resume-control-btn:hover {
+  background-color: var(--accent-hover);
+}
+
 /* Recording Banner */
 .recording-banner {
   display: flex;
@@ -767,11 +821,11 @@ textarea.settings-input {
   cursor: pointer;
 }
 
-/* Companion presence (Piece 5 + 6 + 7 + 9): a living avatar in the Chat view.
+/* Companion presence (Piece 5 + 6 + 7 + 9 + 13): a living avatar in the Chat view.
    Pure CSS/SVG — no images. The avatar evolves the header .logo-orb
    motif (same radial gradient). Its state comes from a data-state
    attribute set by app.js from real Companion state only:
-   idle / listening / thinking / speaking / waiting / attention / error /
+   idle / listening / paused / thinking / speaking / waiting / attention / error /
    offline. Pinned above the chat stream (flex: none), never blocking input or
    messages. Piece 6 adds two transient accents (classes, not states):
    .presence-word, a short core pop per spoken word, and .presence-done,
@@ -781,7 +835,10 @@ textarea.settings-input {
    active-conversation states, waiting in amber, offline muted. Piece 9
    adds attention (a due reminder was push-notified, or a push arrived
    while the app was open): accent, slower than waiting, with a steady
-   visible orbit dot — and the strip is tappable only in this state. */
+   visible orbit dot — and the strip is tappable only in this state.
+   Piece 13 adds paused (the spoken reply is suspended mid-utterance or
+   its delivery is held): the core freezes with its glow kept — held in
+   place, never stopped. */
 .presence {
   display: flex;
   align-items: center;
@@ -894,6 +951,28 @@ textarea.settings-input {
 }
 .presence[data-state="speaking"] .presence-state {
   color: var(--success);
+}
+
+/* Paused (Piece 13): the spoken reply is suspended mid-utterance
+   (speechSynthesis.pause) or its delivery is held while the request
+   still runs. Frozen on purpose — the core keeps its glow but stops
+   moving, "held in place": distinct from idle's breathing, offline's
+   dimmed rest, and waiting's amber pulse. Caption in primary text.
+   No animation of its own, so the reduced-motion block below (which
+   switches off .presence-ring / .presence-core / .presence-orbit)
+   covers this state too. */
+.presence[data-state="paused"] .presence-core {
+  animation: none;
+}
+.presence[data-state="paused"] .presence-ring-outer,
+.presence[data-state="paused"] .presence-ring-mid {
+  opacity: 0.35;
+}
+.presence[data-state="paused"] .presence-orbit {
+  opacity: 0;
+}
+.presence[data-state="paused"] .presence-state {
+  color: var(--text-primary);
 }
 
 /* Error (Piece 6): the last chat request failed (timeout, Gemini error,

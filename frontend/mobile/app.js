@@ -6,6 +6,10 @@ document.addEventListener("DOMContentLoaded", () => {
   const networkNotice = document.getElementById("network-notice");
   const closeNoticeBtn = document.getElementById("close-notice-btn");
   const activeOpBar = document.getElementById("active-operation-bar");
+  const activeOpLabel = document.getElementById("active-op-label");
+  const activeOpSpinner = document.getElementById("active-op-spinner");
+  const pauseBtn = document.getElementById("pause-btn");
+  const resumeBtn = document.getElementById("resume-btn");
   const stopBtn = document.getElementById("stop-btn");
   const recordingBanner = document.getElementById("recording-banner");
   const cancelVoiceBtn = document.getElementById("cancel-voice-btn");
@@ -82,9 +86,12 @@ document.addEventListener("DOMContentLoaded", () => {
   let recognitionInstance = null;
   let isRecording = false;
 
-  // Companion presence (Piece 5 + 6 + 7 + 9): the avatar reflects real state only.
-  // Priority: listening > speaking > thinking > waiting > attention >
-  // error > offline > idle. Thinking is set by setOperationActive (a chat request in
+  // Companion presence (Piece 5 + 6 + 7 + 9 + 13): the avatar reflects real state only.
+  // Priority: listening > paused > speaking > thinking > waiting > attention >
+  // error > offline > idle. Paused (Piece 13) sits below listening — the user
+  // actively recording voice takes precedence — and above speaking/thinking,
+  // the two states it suspends: a paused utterance is still the live
+  // conversation, just held. Thinking is set by setOperationActive (a chat request in
   // flight); speaking is set by the TTS utterance events in speakResponse;
   // listening is isRecording; error is set only by a real failed chat
   // request (never by a user stop) and clears on the next send or after a
@@ -115,6 +122,27 @@ document.addEventListener("DOMContentLoaded", () => {
   let presenceDeviceWaiting = false;
   let presenceToolWaiting = false;
   let presenceDeviceOffline = false;
+  // Piece 13 (Pause): the spoken reply can genuinely be suspended and
+  // resumed with its state preserved — the Web Speech API's
+  // speechSynthesis.pause() / resume() hold the utterance at its exact
+  // position. Nothing else can be paused honestly: the chat fetch is one
+  // awaited request with no resumable run state, voice recording cannot
+  // be resumed, so Pause is scoped to the spoken reply only.
+  // presencePaused is set ONLY when a pause actually took effect
+  // (speechSynthesis.paused reads true, or a reply's delivery was held
+  // while its request was still running) — never a fake paused state.
+  // pauseKind is "speech" (utterance suspended mid-speech) or "held"
+  // (reply arrived / arriving while paused — shown as text, spoken on
+  // resume). heldReplyText holds that reply's text until Resume speaks
+  // it. A new send, a Stop, or the utterance ending/dropping while
+  // paused clears all three.
+  let presencePaused = false;
+  let pauseKind = null;
+  let heldReplyText = null;
+  let pauseVerifyTimer = null;
+  let resumeWatchdogTimer = null;
+  const PAUSE_VERIFY_MS = 200;
+  const RESUME_WATCHDOG_MS = 500;
   // Piece 9: null, or {kind:"reminder", reminderId, title} or
   // {kind:"push", title, body}. Set only from real events (see
   // setPresenceAttention); never invented.
@@ -135,11 +163,23 @@ document.addEventListener("DOMContentLoaded", () => {
     listening: "Listening…",
     thinking: "Thinking…",
     speaking: "Speaking…",
+    paused: "Paused",
     waiting: "Waiting for approval",
     attention: "Reminder due",
     error: "Something went wrong",
     offline: "Device offline",
   };
+  function presencePausedCaption() {
+    // Plain words, and honest about what is held: a held reply says the
+    // reply is held — never that thinking stopped (the request keeps
+    // running). A suspended utterance just says "Paused".
+    if (pauseKind === "held") {
+      return heldReplyText
+        ? "Reply held — resume to hear it"
+        : "Paused — reply will play on resume";
+    }
+    return PRESENCE_LABELS.paused;
+  }
   function presenceAttentionCaption() {
     // The actual event wording, truncated to ~48 chars so it fits the
     // strip. Falls back to a plain label per kind — never invented text.
@@ -153,6 +193,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function updatePresence() {
     if (!presenceEl) return;
     const state = isRecording ? "listening"
+      : presencePaused ? "paused"
       : presenceSpeaking ? "speaking"
       : presenceThinking ? "thinking"
       : (presenceDeviceWaiting || presenceToolWaiting) ? "waiting"
@@ -165,6 +206,8 @@ document.addEventListener("DOMContentLoaded", () => {
     if (presenceStateEl) {
       presenceStateEl.textContent = state === "attention"
         ? presenceAttentionCaption()
+        : state === "paused"
+        ? presencePausedCaption()
         : PRESENCE_LABELS[state];
     }
     // Piece 9: the strip is a real control ONLY while attention is
@@ -181,7 +224,134 @@ document.addEventListener("DOMContentLoaded", () => {
       presenceEl.removeAttribute("tabindex");
       presenceEl.removeAttribute("aria-label");
     }
+    // Piece 13: the operation bar tracks the same live state — it is
+    // visible while thinking, speaking, or paused, and its Pause /
+    // Resume buttons follow the real pause state.
+    refreshOperationBar();
   }
+
+  // --- Pause / Resume (Piece 13) ---
+  function speechPauseAvailable() {
+    // Pause is offered only where speech is involved: the TTS toggle
+    // is on and the browser has the Web Speech API. With TTS off (or
+    // no speechSynthesis) there is nothing to pause — the bar shows
+    // only Stop, exactly as before.
+    return !!(ttsToggle && ttsToggle.checked && "speechSynthesis" in window);
+  }
+  function refreshOperationBar() {
+    if (!activeOpBar) return;
+    const showBar = presenceThinking || presenceSpeaking || presencePaused;
+    activeOpBar.style.display = showBar ? "flex" : "none";
+    if (!showBar) return;
+    // Pause: only while speaking or thinking, only when speech is
+    // involved, and never while already paused.
+    const canPause = speechPauseAvailable() && !presencePaused
+      && (presenceSpeaking || presenceThinking);
+    if (pauseBtn) pauseBtn.style.display = canPause ? "" : "none";
+    if (resumeBtn) resumeBtn.style.display = presencePaused ? "" : "none";
+    // Spinner runs only while the request is actually in flight and
+    // not paused; a paused bar is still, and a speaking bar has no
+    // request to spin for.
+    if (activeOpSpinner) {
+      activeOpSpinner.style.display = (presenceThinking && !presencePaused) ? "" : "none";
+    }
+    if (activeOpLabel) {
+      if (presencePaused) {
+        // Honest wording: a held reply says the reply is held — the
+        // request was never suspended. A suspended utterance says
+        // speech is paused and Resume continues from the same place.
+        activeOpLabel.textContent = pauseKind === "held"
+          ? (heldReplyText
+            ? "Reply held — resume to hear it."
+            : "Paused — your reply will play when you resume.")
+          : "Speech paused — resume to continue from the same place.";
+      } else if (presenceSpeaking) {
+        activeOpLabel.textContent = "Speaking reply…";
+      } else {
+        activeOpLabel.textContent = "Assistant is thinking & running tools...";
+      }
+    }
+  }
+  function clearPausedState() {
+    // The paused state is gone: no more held reply, no more suspended
+    // utterance. Called on Stop, on a new send, and when an utterance
+    // ends or is dropped while paused.
+    presencePaused = false;
+    pauseKind = null;
+    heldReplyText = null;
+    if (pauseVerifyTimer) { clearTimeout(pauseVerifyTimer); pauseVerifyTimer = null; }
+    if (resumeWatchdogTimer) { clearTimeout(resumeWatchdogTimer); resumeWatchdogTimer = null; }
+    updatePresence();
+  }
+  function pauseSpeech() {
+    if (!speechPauseAvailable() || presencePaused) return;
+    if (presenceSpeaking) {
+      // Suspend the utterance at its exact position. Verify the pause
+      // really took effect — some browsers ignore pause() — and show
+      // a paused state ONLY if speechSynthesis.paused reads true.
+      window.speechSynthesis.pause();
+      const checkPaused = () => {
+        pauseVerifyTimer = null;
+        if (!presenceSpeaking || presencePaused) return;
+        if (window.speechSynthesis.paused) {
+          presencePaused = true;
+          pauseKind = "speech";
+          updatePresence();
+        }
+        // Otherwise the browser did not honour the pause: leave the
+        // state as speaking, never show a fake paused state.
+      };
+      if (window.speechSynthesis.paused) {
+        checkPaused();
+      } else {
+        // pause() can apply a tick late in some browsers — one
+        // re-check, then give up honestly.
+        pauseVerifyTimer = setTimeout(checkPaused, PAUSE_VERIFY_MS);
+      }
+    } else if (presenceThinking) {
+      // The request cannot be suspended — it keeps running. Only the
+      // reply's DELIVERY is held: when it arrives it is shown as text
+      // and not spoken until Resume.
+      presencePaused = true;
+      pauseKind = "held";
+      heldReplyText = null;
+      updatePresence();
+    }
+    // Otherwise there is nothing speaking or in flight to pause.
+  }
+  function resumeSpeech() {
+    if (!presencePaused) return;
+    if (pauseKind === "speech") {
+      window.speechSynthesis.resume();
+      // The utterance continues from the same position — state is
+      // preserved by the browser, not re-spoken from the start.
+      clearPausedState();
+      // Watchdog: if resume() did not actually restart speech, do not
+      // leave the UI stuck in "Paused" — the state is already cleared
+      // above. One retry, then the user can Stop; the reply text is
+      // already in the chat, so nothing is lost.
+      resumeWatchdogTimer = setTimeout(() => {
+        resumeWatchdogTimer = null;
+        if (presenceSpeaking && window.speechSynthesis.paused) {
+          window.speechSynthesis.resume();
+        }
+      }, RESUME_WATCHDOG_MS);
+    } else if (pauseKind === "held") {
+      const held = heldReplyText;
+      clearPausedState();
+      if (held) {
+        // The held reply is spoken now — the turn completes as usual.
+        presenceDoneAfterSpeaking = true;
+        speakResponse(held);
+      }
+      // No held text yet (reply still in flight): clearing the pause
+      // is enough — the reply will be spoken normally on arrival.
+    } else {
+      clearPausedState();
+    }
+  }
+  if (pauseBtn) pauseBtn.addEventListener("click", pauseSpeech);
+  if (resumeBtn) resumeBtn.addEventListener("click", resumeSpeech);
   function setPresenceAttention(item) {
     // Real events only: a due reminder from check-due, or a push the
     // service worker forwarded while the app was open. Each new cue
@@ -1730,8 +1900,19 @@ document.addEventListener("DOMContentLoaded", () => {
     // Setup AbortController for Stop/Pause control
     activeAbortController = new AbortController();
     // A new send clears any stale error tint and any pending
-    // "task done" from the previous turn.
+    // "task done" from the previous turn — and any paused state: a
+    // fresh turn starts unpaused (its reply will be spoken normally).
     clearPresenceError();
+    clearPausedState();
+    // A new turn also supersedes any spoken reply still in flight:
+    // cancel it outright. A paused utterance would otherwise sit
+    // frozen in the browser, unheard, until the new reply arrives —
+    // or forever, if this request fails — while the avatar wrongly
+    // kept saying "Speaking…".
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    presenceSpeaking = false;
     presenceDoneAfterSpeaking = false;
     setOperationActive(true);
 
@@ -1765,11 +1946,31 @@ document.addEventListener("DOMContentLoaded", () => {
 
       // Optional Text-to-Speech
       if (ttsToggle.checked && "speechSynthesis" in window && data.reply) {
-        // The reply will be spoken: celebrate when speaking ends.
-        presenceDoneAfterSpeaking = true;
-        speakResponse(data.reply);
+        if (presencePaused && pauseKind === "held") {
+          // Piece 13: the user paused while the request was in flight.
+          // The request was NOT suspended — it just finished. Only the
+          // reply's DELIVERY is held: it is already shown as text above
+          // and is spoken when the user resumes. If there is nothing
+          // speakable, there is nothing to hold — clear the pause and
+          // complete the turn normally.
+          if (!cleanSpeechText(data.reply)) {
+            clearPausedState();
+            showPresenceDone();
+          } else {
+            heldReplyText = data.reply;
+            updatePresence();
+          }
+        } else {
+          // The reply will be spoken: celebrate when speaking ends.
+          presenceDoneAfterSpeaking = true;
+          speakResponse(data.reply);
+        }
       } else {
-        // No speech: celebrate the completed turn right away.
+        // No speech: celebrate the completed turn right away. A held
+        // pause ends here too — the reply arrived with nothing to
+        // speak (or TTS was switched off mid-flight), so there is
+        // nothing left to hold for Resume.
+        if (presencePaused) clearPausedState();
         showPresenceDone();
       }
 
@@ -1786,9 +1987,13 @@ document.addEventListener("DOMContentLoaded", () => {
         // out). Same friendly wording as a 504 — never "Failed to fetch".
         appendMessage("assistant", "That took too long — please try again.");
         setPresenceError();
+        // No reply is coming, so a held pause ends here — Resume would
+        // have nothing to play.
+        clearPausedState();
       } else {
         appendMessage("assistant", `Error: ${err.message}`);
         setPresenceError();
+        clearPausedState();
       }
     } finally {
       activeAbortController = null;
@@ -1813,17 +2018,20 @@ document.addEventListener("DOMContentLoaded", () => {
   function setOperationActive(active) {
     presenceThinking = active;
     updatePresence();
+    refreshOperationBar();
     if (active) {
-      activeOpBar.style.display = "flex";
       sendBtn.disabled = true;
     } else {
-      activeOpBar.style.display = "none";
       sendBtn.disabled = false;
     }
   }
 
   // --- Stop / Pause Control ---
   stopBtn.addEventListener("click", async () => {
+    // Stop cancels everything — including a paused state. A stopped
+    // turn is never celebrated as "task done", and a held reply is
+    // dropped (its text is already in the chat).
+    clearPausedState();
     if (activeAbortController) {
       activeAbortController.abort();
     }
@@ -2043,12 +2251,21 @@ document.addEventListener("DOMContentLoaded", () => {
     commandInput.style.height = "auto";
   }
 
+  function cleanSpeechText(text) {
+    // Clean text of markdown before speaking. Shared with the
+    // held-reply path in handleSendCommand so "nothing speakable"
+    // means the same thing in both places.
+    return (text || "").replace(/\[(.*?)\]\(.*?\)/g, "$1").replace(/[*#`_]/g, "").trim();
+  }
+
   function speakResponse(text) {
-    if (!("speechSynthesis" in window)) return;
+    // Returns true when an utterance was actually started, false when
+    // there is nothing speakable (or no speech API) — the caller uses
+    // this to decide whether there is anything to hold or celebrate.
+    if (!("speechSynthesis" in window)) return false;
     window.speechSynthesis.cancel();
-    // Clean text of markdown before speaking
-    const cleanText = text.replace(/\[(.*?)\]\(.*?\)/g, "$1").replace(/[*#`_]/g, "").trim();
-    if (!cleanText) return;
+    const cleanText = cleanSpeechText(text);
+    if (!cleanText) return false;
 
     const utterance = new SpeechSynthesisUtterance(cleanText);
     utterance.rate = 1.0;
@@ -2069,6 +2286,16 @@ document.addEventListener("DOMContentLoaded", () => {
     };
     utterance.onend = () => {
       presenceSpeaking = false;
+      // Piece 13: if the utterance ended while paused (a known browser
+      // quirk — Chrome can drop a long-paused utterance), the pause is
+      // over but no resume happened: clear the paused state and do NOT
+      // claim a resume or celebrate a completed spoken turn. The reply
+      // text is already in the chat, so nothing is lost.
+      if (presencePaused) {
+        clearPausedState();
+        presenceDoneAfterSpeaking = false;
+        return;
+      }
       updatePresence();
       if (presenceDoneAfterSpeaking) {
         presenceDoneAfterSpeaking = false;
@@ -2078,9 +2305,13 @@ document.addEventListener("DOMContentLoaded", () => {
     utterance.onerror = () => {
       presenceSpeaking = false;
       presenceDoneAfterSpeaking = false;
+      // Piece 13: an error while paused ends the pause too — same
+      // rule as onend, no stuck "Paused" state.
+      if (presencePaused) clearPausedState();
       updatePresence();
     };
     window.speechSynthesis.speak(utterance);
+    return true;
   }
 
   // --- Motion engine: per-pixel scroll (progress bar + wordmark) and

@@ -129,12 +129,22 @@
 
             <!-- Active Stop Bar (Visible when command in progress) -->
             <div id="active-operation-bar" class="active-operation-bar" style="display: none;">
-              <div class="spinner-small" aria-hidden="true"></div>
+              <div class="spinner-small" id="active-op-spinner" aria-hidden="true"></div>
               <span id="active-op-label">Assistant is thinking & running tools...</span>
-              <button id="stop-btn" class="stop-control-btn" title="Abort in-flight operation">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
-                <span>Stop</span>
-              </button>
+              <span class="active-op-actions">
+                <button id="pause-btn" class="pause-control-btn" title="Pause the spoken reply" style="display: none;">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+                  <span>Pause</span>
+                </button>
+                <button id="resume-btn" class="resume-control-btn" title="Resume the spoken reply" style="display: none;">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>
+                  <span>Resume</span>
+                </button>
+                <button id="stop-btn" class="stop-control-btn" title="Abort in-flight operation">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
+                  <span>Stop</span>
+                </button>
+              </span>
             </div>
 
             <!-- Speech Recording Indicator -->
@@ -144,8 +154,8 @@
               <button id="cancel-voice-btn" class="btn-cancel-voice">Cancel</button>
             </div>
 
-            <!-- Companion presence (Piece 5 + 6 + 7 + 9): a living avatar that reflects
-                 Jarvis's real state only — idle / listening / thinking /
+            <!-- Companion presence (Piece 5 + 6 + 7 + 9 + 13): a living avatar that reflects
+                 Jarvis's real state only — idle / listening / paused / thinking /
                  speaking / waiting / attention / error / offline. Pure CSS/SVG, no images; the state comes
                  from a data-state attribute set by app.js from actual
                  Companion state. Piece 6 adds word-timed core pulses while
@@ -153,7 +163,11 @@
                  Piece 9 adds attention: a due reminder or an arriving push
                  lights the avatar with the real event wording, and tapping
                  the strip opens the Reminders tab (reminder) or dismisses
-                 it (push). Pinned above the chat stream, never blocking input. -->
+                 it (push). Piece 13 adds paused: the spoken reply is
+                 suspended mid-utterance (speechSynthesis.pause) or the
+                 reply's delivery is held while the request still runs —
+                 the frozen core means "held in place", never stopped.
+                 Pinned above the chat stream, never blocking input. -->
             <div id="companion-presence" class="presence" data-state="idle" role="status" aria-live="polite">
               <div class="presence-avatar" aria-hidden="true">
                 <svg class="presence-svg" width="56" height="56" viewBox="0 0 56 56" fill="none" role="img" aria-label="Jarvis avatar">
