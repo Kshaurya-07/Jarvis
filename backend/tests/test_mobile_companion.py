@@ -59,10 +59,10 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v29: Stream fix — bump on each shell change so the new shell reaches
+    # Caches app shell (v30: removed search + trace panels — bump on each shell change so the new shell reaches
     # users instead of the old cached one).
-    assert "jarvis-mobile-v29" in sw_code
-    assert "jarvis-mobile-v28" not in sw_code
+    assert "jarvis-mobile-v30" in sw_code
+    assert "jarvis-mobile-v29" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -1742,31 +1742,35 @@ def test_mobile_companion_piece16_wake_word_css(client):
 
 
 def test_mobile_companion_piece17_trace_panel_html(client):
-    """Verify the Piece 17 trace panel ("Watch it think") in the Chat
-    view: between the wake-word indicator and the chat stream, with
-    its header, live status, steps list, and honest empty state."""
+    """The Piece 17 trace panel ("Watch it think") was REMOVED from
+    the Chat view at Shaurya's request (2026-12-10): no trace panel,
+    toggle, status, steps list, or empty state in the served HTML.
+    The Chat view goes from the wake-word indicator straight to the
+    chat stream."""
     res = client.get("/mobile/")
     assert res.status_code == 200
     html = res.text
 
-    assert 'id="trace-panel"' in html
-    assert 'id="trace-toggle-btn"' in html
-    assert 'id="trace-status"' in html
-    assert 'id="trace-steps"' in html
-    assert "Watch it think" in html
-    assert "Nothing running yet — send a message and watch Jarvis think." in html
-    # Placement: after the wake-word indicator, before the chat stream.
-    assert html.index('id="wake-word-indicator"') < html.index('id="trace-panel"') < html.index('id="chat-stream"')
-    # Collapsed by default; expands while a request is in flight.
-    assert "trace-collapsed" in html
+    assert 'id="trace-panel"' not in html
+    assert 'id="trace-toggle-btn"' not in html
+    assert 'id="trace-status"' not in html
+    assert 'id="trace-steps"' not in html
+    assert "Watch it think" not in html
+    assert "Nothing running yet — send a message and watch Jarvis think." not in html
+    # Placement: wake-word indicator, then the chat stream directly.
+    assert html.index('id="wake-word-indicator"') < html.index('id="chat-stream"')
+    # No trace panel to be collapsed by default.
+    assert "trace-collapsed" not in html
 
 
 def test_mobile_companion_piece17_streaming_chat_js(client):
     """Verify the Piece 17 streaming chat wiring in app.js: the stream
     is tried first via /api/chat/stream with SSE parsing, the reply
-    bubble fills in as text events arrive, tool events drive the
-    trace, `done` finalises the turn, and a no-event failure falls
-    back once to the plain /api/chat path."""
+    bubble fills in as text events arrive, `done` finalises the turn,
+    and a no-event failure falls back once to the plain /api/chat path.
+    The trace panel is gone (removed 2026-12-10): `meta` events are
+    ignored and tool events only mark content as arrived — no steps
+    are rendered anywhere."""
     res = client.get("/mobile/app.js")
     assert res.status_code == 200
     js = res.text
@@ -1781,8 +1785,9 @@ def test_mobile_companion_piece17_streaming_chat_js(client):
     assert 'startsWith("event:")' in js
     assert 'startsWith("data:")' in js
     assert "JSON.parse(raw)" in js
-    # Every event type in the contract is handled.
-    assert '"meta"' in js
+    # Every remaining event type in the contract is handled; `meta`
+    # is ignored (no trace panel to show it in).
+    assert '"meta"' not in js
     assert '"text"' in js
     assert '"tool_call"' in js
     assert '"tool_result"' in js
@@ -1815,9 +1820,9 @@ def test_mobile_companion_stream_error_before_content_falls_back(client):
     'Something went wrong talking to Gemini' even though the
     non-streaming path worked. An `error` event that arrives before
     any reply text or tool work must fall back once to /api/chat —
-    the `meta` trace step does not count as content. An error after
-    text/tool events still shows the error with the partial text
-    kept (no fallback once content arrived)."""
+    the `meta` event is ignored (no trace panel) and does not count
+    as content. An error after text/tool events still shows the error
+    with the partial text kept (no fallback once content arrived)."""
     res = client.get("/mobile/app.js")
     assert res.status_code == 200
     js = res.text
@@ -1839,30 +1844,31 @@ def test_mobile_companion_stream_error_before_content_falls_back(client):
 
 
 def test_mobile_companion_piece17_trace_panel_js(client):
-    """Verify the Piece 17 trace panel wiring in app.js: steps come
-    only from real SSE events (meta first step, tool calls pending
-    until their result, done last), with real durations, auto-expand
-    while thinking, and a header toggle afterwards."""
+    """The Piece 17 trace panel was REMOVED from the Companion
+    (2026-12-10, at Shaurya's request): no trace functions, steps,
+    or panel wiring remain in app.js. The stream still works — text
+    and tool events fill the reply bubble — but nothing renders a
+    trace. The operation flag still drives the thinking state."""
     res = client.get("/mobile/app.js")
     assert res.status_code == 200
     js = res.text
 
-    assert "trace-panel" in js
-    assert "trace-steps" in js
-    assert "traceResetTurn" in js
-    assert "traceFinishTurn" in js
-    assert "traceAddStep" in js
-    assert "traceCompleteStep" in js
-    # First step from `meta` only — fast path vs tool path, never guessed.
-    assert "Direct answer — no tools needed" in js
-    assert "Checking what tools are needed…" in js
-    # tool_call → pending step; tool_result → done/failed + real ms.
-    assert '"Called " + toolName' in js
-    assert "tracePendingToolSteps" in js
-    assert "Done in " in js
-    # Auto-expand while a request is in flight; header toggles after.
-    assert "traceSetExpanded" in js
-    assert "trace-collapsed" in js
+    assert "trace-panel" not in js
+    assert "trace-steps" not in js
+    assert "traceResetTurn" not in js
+    assert "traceFinishTurn" not in js
+    assert "traceAddStep" not in js
+    assert "traceCompleteStep" not in js
+    # No first step from `meta` — the event is ignored now.
+    assert "Direct answer — no tools needed" not in js
+    assert "Checking what tools are needed…" not in js
+    # No pending-step tracking for tool calls/results.
+    assert '"Called " + toolName' not in js
+    assert "tracePendingToolSteps" not in js
+    assert "Done in " not in js
+    # No auto-expand / header toggle for a panel that is gone.
+    assert "traceSetExpanded" not in js
+    assert "trace-collapsed" not in js
     # No new avatar state: thinking still comes from the existing
     # operation flag while the stream is open.
     assert "setOperationActive(true)" in js
@@ -2529,122 +2535,73 @@ def test_mobile_reminders_recurring_frontend(client):
 
 
 def test_mobile_companion_piece26_chat_search_html(client):
-    """Piece 26: the Chat view has a search row above the message list
-    (form + input + Search + Clear) and a hidden results panel with a
-    status line; the input never takes focus on load."""
+    """Piece 26's chat history search panel was REMOVED from the Chat
+    view at Shaurya's request (2026-12-10): no search form, input,
+    Search/Clear buttons, or results panel in the served HTML. The
+    backend endpoint GET /api/chat/history/search still exists — only
+    its visible UI is gone."""
     res = client.get("/mobile/")
     assert res.status_code == 200
     html = res.text
 
-    assert 'id="chat-search-form"' in html
-    assert 'id="chat-search-input"' in html
-    assert 'id="chat-search-btn"' in html
-    assert 'id="chat-search-clear-btn"' in html
-    assert 'id="chat-search-results"' in html
-    assert 'id="chat-search-status"' in html
-    assert 'id="chat-search-list"' in html
-    # Placement: inside the Chat view, above the message list.
-    assert html.index('id="view-chat"') < html.index('id="chat-search-form"') < html.index('id="chat-stream"')
-    # The form is a search form; the buttons are a submit and a plain
-    # button (Clear must not submit anything).
-    search_form = html.split('id="chat-search-form"')[1].split("</form>")[0]
-    assert 'role="search"' in search_form
-    assert 'placeholder="Search chat history…"' in search_form
-    assert 'type="submit"' in search_form
-    assert 'type="button"' in search_form
-    assert "Clear" in search_form
-    # Results start hidden; the input never autofocuses on load.
-    assert 'id="chat-search-results" class="chat-search-results" hidden' in html
-    assert "autofocus" not in search_form
+    assert 'id="chat-search-form"' not in html
+    assert 'id="chat-search-input"' not in html
+    assert 'id="chat-search-btn"' not in html
+    assert 'id="chat-search-clear-btn"' not in html
+    assert 'id="chat-search-results"' not in html
+    assert 'id="chat-search-status"' not in html
+    assert 'id="chat-search-list"' not in html
+    assert 'placeholder="Search chat history…"' not in html
+    assert "Search chat history" not in html
 
 
 def test_mobile_companion_piece26_chat_search_js(client):
-    """Piece 26: the Companion debounces typing into
-    GET /api/chat/history/search, renders results with a highlighted
-    snippet and timestamp, jumps to the message in the loaded stream
-    (or expands the full text when it is not loaded), and shows
-    honest signed-out / unavailable / no-results states. Read-only:
-    the search is a GET with no send path."""
+    """Piece 26's chat history search UI was REMOVED from the
+    Companion (2026-12-10, at Shaurya's request): no search form
+    wiring, debounce, result rendering, jump-to-message, or honest
+    search states remain in app.js. The backend endpoint
+    GET /api/chat/history/search still exists — only its visible UI
+    is gone, so nothing here fetches it anymore."""
     res = client.get("/mobile/app.js")
     assert res.status_code == 200
     js = res.text
 
-    # Plumbing: the search form, input and clear button are wired.
-    assert "chatSearchForm" in js
-    assert "chatSearchInput" in js
-    assert "chatSearchClearBtn" in js
-    assert "chatSearchResultsEl" in js
-    assert "chatSearchStatusEl" in js
-    assert "chatSearchListEl" in js
+    # No search plumbing at all.
+    assert "chatSearchForm" not in js
+    assert "chatSearchInput" not in js
+    assert "chatSearchClearBtn" not in js
+    assert "chatSearchResultsEl" not in js
+    assert "chatSearchStatusEl" not in js
+    assert "chatSearchListEl" not in js
+    assert "/api/chat/history/search" not in js
+    assert "runChatSearch" not in js
+    assert "CHAT_SEARCH_DEBOUNCE_MS" not in js
+    assert "scheduleChatSearch" not in js
+    assert "normalizeChatSearchResult" not in js
+    assert "chatSearchSnippet" not in js
+    assert "renderChatSearchResults" not in js
 
-    # The one real source: GET /api/chat/history/search?q=...,
-    # fetched through apiFetch, no method override (a plain GET).
-    assert 'apiFetch("/api/chat/history/search?q=" + encodeURIComponent(q), { cache: "no-store" })' in js
-    assert "runChatSearch" in js
-    # Debounced typing (300 ms) + immediate search on submit.
-    assert "CHAT_SEARCH_DEBOUNCE_MS = 300" in js
-    assert "scheduleChatSearch" in js
-    assert 'chatSearchInput.addEventListener("input"' in js
-    assert 'chatSearchForm.addEventListener("submit"' in js
-    assert "e.preventDefault()" in js
-    # The search input is never focused on load, and typing in it
-    # never sends a chat message.
-    assert "chatSearchInput.focus()" not in js
-    assert "scheduleChatSearch(chatSearchInput.value)" in js
+    # No jump-to-message machinery.
+    assert "jumpToChatSearchResult" not in js
+    assert "findLoadedChatMessageEl" not in js
+    assert "chat-search-jump-highlight" not in js
+    assert "data-history-index" not in js
+    assert "loadedChatHistory" not in js
+    assert "dataset.historyIndex" not in js
+    assert "dataset.historyId" not in js
+    assert "dataset.createdAt" not in js
+    assert "chat-search-result-full" not in js
+    assert "chat-search-result-expanded" not in js
 
-    # Defensive field handling: both spellings of every field.
-    assert "normalizeChatSearchResult" in js
-    assert "data.results" in js
-    assert "data.messages" in js
-    assert "raw.content" in js
-    assert "raw.text" in js
-    assert "raw.message" in js
-    assert "raw.role" in js
-    assert "raw.sender" in js
-    assert "raw.created_at" in js
-    assert "raw.timestamp" in js
-    assert "raw.id" in js
-    assert "raw.message_id" in js
-    assert "raw.index" in js
-    assert "raw.position" in js
-    # Total/count both accepted for the result count.
-    assert "data.total" in js
-    assert "data.count" in js
-
-    # Rendering: snippet with the keyword highlighted, role + time.
-    assert "chatSearchSnippet" in js
-    assert "<mark>" in js
-    assert "renderChatSearchResults" in js
-    assert "chat-search-result-snippet" in js
-    assert "chat-search-result-role" in js
-    assert "chat-search-result-time" in js
-
-    # Tap a result: jump to the message in the loaded stream.
-    assert "jumpToChatSearchResult" in js
-    assert "findLoadedChatMessageEl" in js
-    assert "scrollIntoView" in js
-    assert "chat-search-jump-highlight" in js
-    assert "data-history-index" in js
-    assert "loadedChatHistory" in js
-    # History messages are tagged when rendered, so the jump has a
-    # target; live chat messages are not.
-    assert "dataset.historyIndex" in js
-    assert "dataset.historyId" in js
-    assert "dataset.createdAt" in js
-    # Not loaded / not in the stream: the full text expands in place.
-    assert "chat-search-result-full" in js
-    assert "chat-search-result-expanded" in js
-
-    # Honest states, no fake results.
-    assert "Sign in to search your chat history." in js
-    assert "Search is not available right now." in js
-    assert 'No messages match "' in js
-    assert "CHAT_SEARCH_SIGNIN" in js
-    assert "CHAT_SEARCH_UNAVAILABLE" in js
-    # 401 is signed-out, not a generic failure; a stale (superseded)
-    # response is dropped, never rendered.
-    assert "resp.status === 401" in js
-    assert "seq !== chatSearchSeq" in js
+    # No search result rendering or honest search states.
+    assert "chat-search-result-snippet" not in js
+    assert "chat-search-result-role" not in js
+    assert "chat-search-result-time" not in js
+    assert "Sign in to search your chat history." not in js
+    assert "Search is not available right now." not in js
+    assert 'No messages match "' not in js
+    assert "CHAT_SEARCH_SIGNIN" not in js
+    assert "CHAT_SEARCH_UNAVAILABLE" not in js
 
 
 def test_mobile_companion_piece26_chat_search_css(client):
@@ -2682,55 +2639,6 @@ def test_mobile_companion_piece26_chat_search_css(client):
     assert ".chat-search-result-full[hidden]" in css
 
 
-def test_mobile_companion_piece26_chat_search_fixture_contract(client):
-    """Piece 26: FIXTURE payloads in the exact shapes
-    GET /api/chat/history/search may return (labelled as fixtures —
-    NOT real data) are well-formed, and the served JS consumes every
-    field of the contract in both spellings. The backend endpoint is
-    built by a parallel worker; this test pins the frontend to the
-    contract so the two halves agree when they land."""
-    # Spelling A: results / content / role / created_at / id.
-    results_fixture_a = [
-        {"content": "Remind me to call Kunal at 6 pm about the NEXA demo",
-         "role": "user", "created_at": "2026-12-09T10:00:00+05:30", "id": "msg-1"},
-        {"content": "Done — I will remind you to call Kunal at 6 pm.",
-         "role": "assistant", "created_at": "2026-12-09T10:00:05+05:30", "id": "msg-2"},
-    ]
-    # Spelling B: messages / text / sender / timestamp / message_id.
-    results_fixture_b = [
-        {"text": "What is the system status of my laptop?",
-         "sender": "user", "timestamp": "2026-12-09T11:00:00+05:30",
-         "message_id": "msg-3"},
-    ]
-
-    # Each fixture is contract-shaped: text + role + timestamp, and
-    # the two spellings never mix inside one record.
-    for r in results_fixture_a:
-        assert set(r) == {"content", "role", "created_at", "id"}
-        assert r["role"] in ("user", "assistant")
-    for r in results_fixture_b:
-        assert set(r) == {"text", "sender", "timestamp", "message_id"}
-        assert r["sender"] in ("user", "assistant")
-    # The keyword the UI highlights is present in the fixture text.
-    assert "Kunal" in results_fixture_a[0]["content"]
-    assert "status" in results_fixture_b[0]["text"]
-    # The cap is server-side (20): fixtures stay well under it.
-    assert len(results_fixture_a) + len(results_fixture_b) <= 20
-
-    # The served JS reads every contract field in both spellings.
-    res = client.get("/mobile/app.js")
-    assert res.status_code == 200
-    js = res.text
-    for field in ("raw.content", "raw.text", "raw.role", "raw.sender",
-                  "raw.created_at", "raw.timestamp", "raw.id",
-                  "raw.message_id", "data.results", "data.messages",
-                  "data.total", "data.count"):
-        assert field in js
-    # The fixture ids are not hardcoded anywhere in the frontend.
-    assert "msg-1" not in js
-    assert "msg-3" not in js
-
-
 def test_mobile_companion_piece27_shortcuts_html(client):
     """Piece 27: the Chat-view footer has a shortcuts row above the
     input (header + note + Add affordance, chips container, status
@@ -2749,10 +2657,8 @@ def test_mobile_companion_piece27_shortcuts_html(client):
     assert 'id="shortcuts-prompt-input"' in html
     assert 'id="shortcuts-save-btn"' in html
     assert 'id="shortcuts-cancel-btn"' in html
-    # Placement: inside the footer, above the input row — and below
-    # the Piece 26 search box, which lives in the chat content.
+    # Placement: inside the footer, above the input row.
     assert html.index('id="app-footer"') < html.index('id="shortcuts-row"') < html.index('class="input-row"')
-    assert html.index('id="chat-search-form"') < html.index('id="shortcuts-row"')
     # The note states the send-on-tap behaviour plainly.
     assert "Tap a shortcut to send it" in html
     # The add form starts hidden and is a real form (submit saves).

@@ -222,44 +222,6 @@
               <span>Listening for “Hey Jarvis”…</span>
             </div>
 
-            <!-- Piece 17: trace panel — "Watch it think". A collapsible
-                 section showing only REAL stream events (meta / tool
-                 calls / tool results / done), never invented steps.
-                 Auto-expands while a request is in flight; the header
-                 button toggles it collapsed/expanded afterwards
-                 (session-only, no persistence). Steps appear statically
-                 — no animation, so reduced-motion is respected. -->
-            <section id="trace-panel" class="trace-panel trace-collapsed" aria-label="Live trace">
-              <button type="button" id="trace-toggle-btn" class="trace-toggle" aria-expanded="false" aria-controls="trace-body">
-                <span>Watch it think</span>
-                <span id="trace-status" class="trace-status">Idle</span>
-                <span class="trace-chevron" aria-hidden="true">▾</span>
-              </button>
-              <div id="trace-body" class="trace-body">
-                <p id="trace-empty" class="trace-empty">Nothing running yet — send a message and watch Jarvis think.</p>
-                <ol id="trace-steps" class="trace-steps"></ol>
-              </div>
-            </section>
-
-            <!-- Piece 26: chat history search — a read-only search over
-                 the signed-in user's chat history
-                 (GET /api/chat/history/search). Debounced as you type;
-                 results appear here, above the chat stream. Tapping a
-                 result jumps to that message in the stream when it is
-                 loaded, otherwise the result expands to the full
-                 message. Never touches the send flow. -->
-            <form id="chat-search-form" class="chat-history-search" role="search" autocomplete="off">
-              <div class="library-toolbar">
-                <input id="chat-search-input" class="settings-input" type="search" placeholder="Search chat history…" autocomplete="off" aria-label="Search chat history">
-                <button id="chat-search-btn" class="btn-ghost" type="submit">Search</button>
-                <button id="chat-search-clear-btn" class="btn-ghost" type="button" aria-label="Clear search">Clear</button>
-              </div>
-              <div id="chat-search-results" class="chat-search-results" hidden>
-                <p id="chat-search-status" class="key-status" role="status"></p>
-                <div id="chat-search-list" class="chat-search-list"></div>
-              </div>
-            </form>
-
             <!-- Main Chat & Assistant Response Area -->
             <main id="chat-stream" class="chat-stream" role="log" aria-live="polite">
               <div id="chat-wordmark" class="chat-wordmark" aria-hidden="true">JARVIS</div>
@@ -864,8 +826,7 @@
                its prompt through the normal chat send path — unlike the
                Capabilities examples and the quick chips below, which
                only fill the input. The row sits above the input so it
-               never clashes with the Piece 26 search box, which lives
-               in the scrollable chat content above the stream. -->
+               stays visible while chatting. -->
           <section id="shortcuts-row" class="shortcuts-row" aria-label="Quick-action shortcuts">
             <div class="shortcuts-head">
               <span class="shortcuts-title">Shortcuts</span>

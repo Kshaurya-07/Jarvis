@@ -19,12 +19,6 @@ document.addEventListener("DOMContentLoaded", () => {
   const chatStream = document.getElementById("chat-stream");
   const commandInput = document.getElementById("command-input");
   const sendBtn = document.getElementById("send-btn");
-  // Piece 17: trace panel ("Watch it think") — Chat view only.
-  const tracePanel = document.getElementById("trace-panel");
-  const traceToggleBtn = document.getElementById("trace-toggle-btn");
-  const traceStatusEl = document.getElementById("trace-status");
-  const traceEmptyEl = document.getElementById("trace-empty");
-  const traceStepsEl = document.getElementById("trace-steps");
   const voiceBtn = document.getElementById("voice-btn");
   const quickChips = document.querySelectorAll(".chip");
   const appFooter = document.getElementById("app-footer");
@@ -173,11 +167,6 @@ document.addEventListener("DOMContentLoaded", () => {
   // or clear the current utterance's progress.
   let lastReplayableReplyText = null;
   let lastAssistantMessageEl = null;
-  // Piece 17: streaming trace — real SSE events only, never invented.
-  // tracePendingToolSteps holds tool_call steps still awaiting their
-  // tool_result, matched by tool name (most recent first).
-  let traceTurnStartMs = 0;
-  let tracePendingToolSteps = [];
   let speechProgressTotal = 0;
   let speechProgressStartMs = 0;
   let speechUtteranceSeq = 0;
@@ -753,10 +742,6 @@ document.addEventListener("DOMContentLoaded", () => {
   let meResolved = false; // true once /api/auth/me has answered at least once
   let noticeDismissed = false; // user closed the sign-in notice this session
   let historyLoaded = false;
-  // Piece 26: the history rows loadChatHistory rendered, in stream
-  // order — the tap-to-jump target lookup for search results.
-  // Reset on sign-out.
-  let loadedChatHistory = [];
 
   function goSignIn() {
     window.location.href = (getBaseUrl() || "") + "/api/auth/login";
@@ -826,211 +811,13 @@ document.addEventListener("DOMContentLoaded", () => {
       if (existing > 0 || messages.length === 0) return;
       const welcome = chatStream.querySelector(".welcome-card");
       if (welcome) welcome.remove();
-      // Piece 26: keep the loaded records (in stream order) so a
-      // search result can be matched back to its message element.
-      loadedChatHistory = messages;
       messages.forEach((m, i) => appendMessage(m.role === "user" ? "user" : "assistant", m.content || "", [], {
-        historyIndex: i,
-        historyId: m.id || m.message_id || null,
         createdAt: m.created_at || m.timestamp || null,
       }));
     } catch (e) {
       console.debug("Chat history load failed:", e);
     }
   }
-
-  // --- Piece 26: chat history search (read-only) ---
-  // Searches the signed-in user's chat history through
-  // GET /api/chat/history/search?q=... (built by a parallel worker;
-  // the endpoint is auth-gated, caps results at 20, and returns 400
-  // for an empty query and 401 when signed out). The search is
-  // debounced as you type (300 ms) and also runs immediately on
-  // submit; it never modifies, deletes or reorders history and never
-  // touches the chat send flow. The search input is never focused on
-  // load and typing in it never sends a chat message.
-  const chatSearchForm = document.getElementById("chat-search-form");
-  const chatSearchInput = document.getElementById("chat-search-input");
-  const chatSearchClearBtn = document.getElementById("chat-search-clear-btn");
-  const chatSearchResultsEl = document.getElementById("chat-search-results");
-  const chatSearchStatusEl = document.getElementById("chat-search-status");
-  const chatSearchListEl = document.getElementById("chat-search-list");
-  const CHAT_SEARCH_SIGNIN = "Sign in to search your chat history.";
-  const CHAT_SEARCH_UNAVAILABLE = "Search is not available right now.";
-  const CHAT_SEARCH_DEBOUNCE_MS = 300;
-  const CHAT_SEARCH_SNIPPET_CHARS = 160;
-  let chatSearchTimer = null;
-  let chatSearchSeq = 0;
-
-  // The search endpoint's exact field names are owned by the backend
-  // worker; accept both spellings of every field so the UI works
-  // either way: results/messages, content/text/message,
-  // role/sender, created_at/timestamp, id/message_id,
-  // index/position. A result with no usable text is dropped.
-  function normalizeChatSearchResult(raw) {
-    if (!raw || typeof raw !== "object") return null;
-    const text = raw.content || raw.text || raw.message || raw.snippet || "";
-    if (typeof text !== "string" || !text) return null;
-    const roleRaw = raw.role || raw.sender || "assistant";
-    const role = roleRaw === "user" ? "user" : "assistant";
-    return {
-      text: text,
-      role: role,
-      createdAt: raw.created_at || raw.timestamp || raw.time || raw.date || null,
-      id: raw.id || raw.message_id || null,
-      index: (typeof raw.index === "number") ? raw.index : ((typeof raw.position === "number") ? raw.position : null),
-    };
-  }
-
-  function chatSearchSnippet(text, query) {
-    // A window of ~160 chars centred on the first match, so the
-    // keyword shows in context. The three parts are escaped
-    // separately and only then joined with a <mark> around the
-    // matched keyword — the keyword itself is never injected as HTML.
-    const lower = text.toLowerCase();
-    const q = (query || "").toLowerCase();
-    const at = q ? lower.indexOf(q) : -1;
-    if (at < 0) {
-      const head = text.length > CHAT_SEARCH_SNIPPET_CHARS ? text.slice(0, CHAT_SEARCH_SNIPPET_CHARS) + "…" : text;
-      return escapeHtml(head);
-    }
-    const half = Math.floor((CHAT_SEARCH_SNIPPET_CHARS - q.length) / 2);
-    const start = Math.max(0, at - half);
-    const end = Math.min(text.length, at + q.length + half);
-    const before = (start > 0 ? "…" : "") + text.slice(start, at);
-    const match = text.slice(at, at + q.length);
-    const after = text.slice(at + q.length, end) + (end < text.length ? "…" : "");
-    return escapeHtml(before) + "<mark>" + escapeHtml(match) + "</mark>" + escapeHtml(after);
-  }
-
-  function findLoadedChatMessageEl(result) {
-    // 1. A stable id from the server, if it sent one.
-    if (result.id !== null && result.id !== undefined) {
-      const byId = chatStream.querySelector('[data-history-id="' + String(result.id).replace(/"/g, "") + '"]');
-      if (byId) return byId;
-    }
-    // 2. A position in the loaded history, if the server sent one.
-    if (typeof result.index === "number") {
-      const byIndex = chatStream.querySelector('[data-history-index="' + result.index + '"]');
-      if (byIndex) return byIndex;
-    }
-    // 3. No id/index: match the loaded record by timestamp + text,
-    // then take that record's position in the stream.
-    if (result.createdAt) {
-      for (let i = 0; i < loadedChatHistory.length; i++) {
-        const rec = loadedChatHistory[i];
-        const recTs = rec.created_at || rec.timestamp || null;
-        const recText = rec.content || rec.text || rec.message || "";
-        if (recTs === result.createdAt && recText === result.text) {
-          return chatStream.querySelector('[data-history-index="' + i + '"]');
-        }
-      }
-    }
-    return null;
-  }
-
-  function jumpToChatSearchResult(itemEl, result) {
-    const target = findLoadedChatMessageEl(result);
-    if (!target) {
-      // The message is not in the loaded stream (history not loaded
-      // yet, or older than the 30 messages shown) — show the full
-      // message text in the result instead of jumping nowhere.
-      const full = itemEl.querySelector(".chat-search-result-full");
-      if (full) {
-        const expanded = full.hidden;
-        full.hidden = !expanded;
-        itemEl.classList.toggle("chat-search-result-expanded", expanded);
-      }
-      return;
-    }
-    // Scroll the chat stream to the message and flash it briefly so
-    // the jump lands visibly. Static outline only, no animation, so
-    // reduced-motion needs nothing special.
-    chatStream.querySelectorAll(".chat-search-jump-highlight").forEach((el) => el.classList.remove("chat-search-jump-highlight"));
-    target.scrollIntoView({ behavior: "auto", block: "center" });
-    target.classList.add("chat-search-jump-highlight");
-    window.setTimeout(() => target.classList.remove("chat-search-jump-highlight"), 2500);
-  }
-
-  function renderChatSearchResults(results, query, total) {
-    if (!chatSearchListEl || !chatSearchStatusEl || !chatSearchResultsEl) return;
-    chatSearchResultsEl.hidden = false;
-    chatSearchListEl.innerHTML = "";
-    const count = (typeof total === "number") ? total : results.length;
-    if (results.length === 0) {
-      chatSearchStatusEl.textContent = 'No messages match "' + query + '".';
-      return;
-    }
-    chatSearchStatusEl.textContent = count + (count === 1 ? " message" : " messages") + " match.";
-    results.forEach((result) => {
-      const item = document.createElement("button");
-      item.type = "button";
-      item.className = "chat-search-result";
-      const who = result.role === "user" ? "You" : "Jarvis";
-      const when = result.createdAt ? formatDateTime(result.createdAt) : "";
-      item.innerHTML = '<span class="chat-search-result-head"><span class="chat-search-result-role">'
-        + escapeHtml(who) + "</span>"
-        + (when ? '<span class="chat-search-result-time">' + escapeHtml(when) + "</span>" : "")
-        + '</span><span class="chat-search-result-snippet">' + chatSearchSnippet(result.text, query) + "</span>"
-        + '<span class="chat-search-result-full" hidden>' + escapeHtml(result.text) + "</span>";
-      item.addEventListener("click", () => jumpToChatSearchResult(item, result));
-      chatSearchListEl.appendChild(item);
-    });
-  }
-
-  async function runChatSearch(query) {
-    const q = (query || "").trim();
-    if (!chatSearchResultsEl || !chatSearchStatusEl || !chatSearchListEl) return;
-    if (!q) {
-      // Empty query: the endpoint would 400 — show nothing instead
-      // of calling it.
-      chatSearchResultsEl.hidden = true;
-      chatSearchListEl.innerHTML = "";
-      chatSearchStatusEl.textContent = "";
-      return;
-    }
-    // A newer search supersedes an older in-flight one: stale
-    // responses are dropped, never rendered.
-    const seq = ++chatSearchSeq;
-    chatSearchResultsEl.hidden = false;
-    chatSearchStatusEl.textContent = "Searching…";
-    chatSearchListEl.innerHTML = "";
-    try {
-      const resp = await apiFetch("/api/chat/history/search?q=" + encodeURIComponent(q), { cache: "no-store" });
-      if (seq !== chatSearchSeq) return;
-      if (resp.status === 401) {
-        chatSearchStatusEl.textContent = CHAT_SEARCH_SIGNIN;
-        return;
-      }
-      if (!resp.ok) throw new Error("HTTP " + resp.status);
-      const data = await resp.json();
-      const rawList = Array.isArray(data) ? data : (data && Array.isArray(data.results) ? data.results : (data && Array.isArray(data.messages) ? data.messages : null));
-      if (!rawList) throw new Error("Unexpected /api/chat/history/search response");
-      const total = (typeof data.total === "number") ? data.total : ((typeof data.count === "number") ? data.count : rawList.length);
-      const results = rawList.map(normalizeChatSearchResult).filter(Boolean);
-      renderChatSearchResults(results, q, total);
-    } catch (_) {
-      if (seq !== chatSearchSeq) return;
-      chatSearchStatusEl.textContent = CHAT_SEARCH_UNAVAILABLE;
-      chatSearchListEl.innerHTML = "";
-    }
-  }
-
-  function scheduleChatSearch(query) {
-    if (chatSearchTimer) window.clearTimeout(chatSearchTimer);
-    chatSearchTimer = window.setTimeout(() => runChatSearch(query), CHAT_SEARCH_DEBOUNCE_MS);
-  }
-
-  // Submit (Search button / Enter) searches immediately; typing
-  // searches debounced. The form's submit is the only submit here —
-  // it never reaches the chat send flow.
-  if (chatSearchForm) chatSearchForm.addEventListener("submit", (e) => { e.preventDefault(); runChatSearch(chatSearchInput ? chatSearchInput.value : ""); });
-  if (chatSearchInput) chatSearchInput.addEventListener("input", () => scheduleChatSearch(chatSearchInput.value));
-  if (chatSearchClearBtn) chatSearchClearBtn.addEventListener("click", () => {
-    if (chatSearchInput) chatSearchInput.value = "";
-    if (chatSearchResultsEl) chatSearchResultsEl.hidden = true;
-    if (chatSearchListEl) chatSearchListEl.innerHTML = "";
-    if (chatSearchStatusEl) chatSearchStatusEl.textContent = "";
-  });
 
   // --- Piece 27: quick-action shortcuts (per-user saved prompts) ---
   // The list comes from GET /api/shortcuts (auth-gated, returns
@@ -1221,7 +1008,6 @@ document.addEventListener("DOMContentLoaded", () => {
     logoutBtn.addEventListener("click", async () => {
       try { await apiFetch("/api/auth/logout", { method: "POST" }); } catch (_) {}
       historyLoaded = false;
-      loadedChatHistory = [];
       libraryLoaded = { notes: false, memories: false, reminders: false };
       refreshMe();
       checkHealth();
@@ -2665,86 +2451,6 @@ document.addEventListener("DOMContentLoaded", () => {
     return fallback;
   }
 
-  // --- Streaming trace panel (Piece 17) ---
-  // Every step comes from a real SSE event — meta, tool_call,
-  // tool_result, done — never invented or scripted. Durations are real
-  // milliseconds since the turn started.
-  function traceSetStatus(text) {
-    if (traceStatusEl) traceStatusEl.textContent = text;
-  }
-  function traceSetExpanded(expanded) {
-    if (!tracePanel) return;
-    tracePanel.classList.toggle("trace-collapsed", !expanded);
-    if (traceToggleBtn) traceToggleBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
-  }
-  function traceShowEmptyIfIdle() {
-    // Idle with no steps yet: the honest empty state. Never shown while
-    // steps exist — a completed trace stays visible after done.
-    if (traceEmptyEl) {
-      traceEmptyEl.style.display = (!traceStepsEl || traceStepsEl.children.length === 0) ? "" : "none";
-    }
-  }
-  function traceResetTurn() {
-    traceTurnStartMs = Date.now();
-    tracePendingToolSteps = [];
-    if (traceStepsEl) traceStepsEl.innerHTML = "";
-    if (traceEmptyEl) traceEmptyEl.style.display = "none";
-    traceSetStatus("Thinking…");
-    traceSetExpanded(true); // auto-expand while a request is in flight
-  }
-  function traceElapsedMs() {
-    return Date.now() - traceTurnStartMs;
-  }
-  function traceAddStep(label, status, durationMs) {
-    if (!traceStepsEl) return null;
-    const li = document.createElement("li");
-    li.className = "trace-step"
-      + (status === "done" ? " trace-step-done" : status === "failed" ? " trace-step-failed" : "");
-    const dot = document.createElement("span");
-    dot.className = "trace-step-dot";
-    dot.setAttribute("aria-hidden", "true");
-    const labelEl = document.createElement("span");
-    labelEl.className = "trace-step-label";
-    labelEl.textContent = label;
-    const durEl = document.createElement("span");
-    durEl.className = "trace-step-duration";
-    if (typeof durationMs === "number") durEl.textContent = durationMs + " ms";
-    li.appendChild(dot);
-    li.appendChild(labelEl);
-    li.appendChild(durEl);
-    traceStepsEl.appendChild(li);
-    if (traceEmptyEl) traceEmptyEl.style.display = "none";
-    return li;
-  }
-  function traceCompleteStep(stepEl, success) {
-    if (!stepEl) return;
-    stepEl.classList.remove("trace-step-done", "trace-step-failed");
-    stepEl.classList.add(success ? "trace-step-done" : "trace-step-failed");
-    const durEl = stepEl.querySelector(".trace-step-duration");
-    if (durEl) durEl.textContent = traceElapsedMs() + " ms";
-  }
-  function traceFailPendingSteps() {
-    // The turn ended before these tool calls reported back — they did
-    // not complete, so they are failed, not left pending forever.
-    for (const pending of tracePendingToolSteps) {
-      traceCompleteStep(pending.stepEl, false);
-    }
-    tracePendingToolSteps = [];
-  }
-  function traceFinishTurn() {
-    const ms = traceElapsedMs();
-    traceAddStep("Done in " + ms + " ms", "done", ms);
-    traceSetStatus("Done in " + ms + " ms");
-  }
-  // The header button toggles the panel collapsed/expanded afterwards
-  // (session-only, no persistence). While a request is in flight the
-  // panel auto-expands on send; the user can still collapse it.
-  if (traceToggleBtn) {
-    traceToggleBtn.addEventListener("click", () => {
-      traceSetExpanded(tracePanel ? tracePanel.classList.contains("trace-collapsed") : true);
-    });
-  }
-
   // Shared post-reply block for the streaming and non-streaming paths:
   // Replay, TTS (with the Piece 13 held-pause logic), presence, then
   // the confirmation / presence-signal refresh. One copy, so the two
@@ -2837,7 +2543,8 @@ document.addEventListener("DOMContentLoaded", () => {
     //     `error` event arrived before any reply text or tool work;
     //     the caller retries once via /api/chat. Usage is recorded
     //     only on `done`, so this cannot double-charge. The `meta`
-    //     trace step does not count as content — it is not a reply.
+    //     event is ignored (no trace panel) and does not count as
+    //     content — it is not a reply.
     //   { outcome: "error-shown" } — an `error` event, or the stream
     //     died, AFTER reply text or tool work arrived; the failure
     //     is already in the chat (partial text kept, or the error
@@ -2883,8 +2590,6 @@ document.addEventListener("DOMContentLoaded", () => {
       // bubble remains).
       if (!streamedText && streamBubble) streamBubble.remove();
       appendMessage("assistant", "Error: " + message);
-      traceFailPendingSteps();
-      traceSetStatus("Error");
       setPresenceError();
       clearPausedState();
     };
@@ -2894,24 +2599,14 @@ document.addEventListener("DOMContentLoaded", () => {
       // and say so, exactly like today's TypeError path — never a
       // silent retry, never a fallback once an event has arrived.
       appendMessage("assistant", "That took too long — please try again.");
-      traceFailPendingSteps();
-      traceSetStatus("Error");
       setPresenceError();
       clearPausedState();
     };
 
     const handleSseEvent = (type, data) => {
-      if (type === "meta") {
-        // First event: the trace's first step comes from this, never
-        // guessed — fast path skips tools, tool path needs them.
-        traceAddStep(
-          data && data.fast_path
-            ? "Direct answer — no tools needed"
-            : "Checking what tools are needed…",
-          "done",
-          traceElapsedMs()
-        );
-      } else if (type === "text") {
+      // `meta` events carry no reply content and are ignored — there
+      // is no trace panel to show them in.
+      if (type === "text") {
         if (data && typeof data.text === "string") {
           if (data.text) sawContent = true;
           streamedText += data.text;
@@ -2921,30 +2616,21 @@ document.addEventListener("DOMContentLoaded", () => {
           }
         }
       } else if (type === "tool_call") {
+        // A tool was called: reply content is arriving, so a later
+        // error must show, not fall back.
         sawContent = true;
-        const toolName = (data && data.tool_name) || "tool";
-        const stepEl = traceAddStep("Called " + toolName, "pending");
-        tracePendingToolSteps.push({ toolName, stepEl });
       } else if (type === "tool_result") {
+        // A tool reported back: same as tool_call — content arrived.
         sawContent = true;
-        const toolName = data && data.tool_name;
-        for (let i = tracePendingToolSteps.length - 1; i >= 0; i--) {
-          if (tracePendingToolSteps[i].toolName === toolName) {
-            const pending = tracePendingToolSteps.splice(i, 1)[0];
-            traceCompleteStep(pending.stepEl, data ? data.success !== false : true);
-            break;
-          }
-        }
       } else if (type === "done") {
         // Authoritative reply, in case the streamed text drifted.
         if (streamBody) streamBody.innerHTML = formatMessageBody(data.reply || streamedText);
         attachToolPills(streamBubble, data.tools_executed);
-        traceFinishTurn();
         streamOutcome = { outcome: "done", data };
       } else if (type === "error") {
         if (!sawContent) {
           // The stream died before producing any reply text or tool
-          // work (the `meta` trace step does not count): fall back
+          // work (the `meta` event does not count): fall back
           // once to the plain /api/chat path, exactly like a stream
           // that never started. This is the safety net for a broken
           // stream endpoint — the non-streaming path is the same
@@ -2959,7 +2645,7 @@ document.addEventListener("DOMContentLoaded", () => {
           streamOutcome = { outcome: "error-shown" };
         }
       }
-      // Unknown event types are ignored — never rendered as steps.
+      // Unknown event types (including `meta`) are ignored.
     };
 
     try {
@@ -3050,8 +2736,6 @@ document.addEventListener("DOMContentLoaded", () => {
     // the old utterance's fraction must not linger into the new reply.
     resetSpeechProgress();
     setOperationActive(true);
-    // Piece 17: the trace resets for this turn and auto-expands.
-    traceResetTurn();
 
     try {
       // The empty assistant bubble goes up before the fetch so the
@@ -3069,7 +2753,6 @@ document.addEventListener("DOMContentLoaded", () => {
         // recorded only on `done`, so this cannot double-charge.
         if (streamBubble) streamBubble.remove();
         const data = await sendChatNonStreaming(text);
-        traceFinishTurn();
         await finishTurn(data);
       }
       // "error-shown": the failure is already in the chat (partial
@@ -3079,26 +2762,22 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (err) {
       if (err.name === "AbortError") {
         appendMessage("assistant", "Operation stopped by user.");
-        traceSetStatus("Stopped");
       } else if (err.name === "TypeError") {
         // The request never got a response (network dropped / fetch timed
         // out). Same friendly wording as a 504 — never "Failed to fetch".
         appendMessage("assistant", "That took too long — please try again.");
         setPresenceError();
-        traceSetStatus("Error");
         // No reply is coming, so a held pause ends here — Resume would
         // have nothing to play.
         clearPausedState();
       } else {
         appendMessage("assistant", `Error: ${err.message}`);
         setPresenceError();
-        traceSetStatus("Error");
         clearPausedState();
       }
     } finally {
       activeAbortController = null;
       setOperationActive(false);
-      traceShowEmptyIfIdle();
     }
   }
 
@@ -3178,13 +2857,6 @@ document.addEventListener("DOMContentLoaded", () => {
   function appendMessage(sender, text, toolsExecuted = [], opts = {}) {
     const msgEl = document.createElement("div");
     msgEl.className = `message ${sender}-message`;
-
-    // Piece 26: history messages carry their position in the loaded
-    // history (and the server timestamp when known) so a search
-    // result can jump to them. Live chat messages have none of these.
-    if (opts && typeof opts.historyIndex === "number") msgEl.dataset.historyIndex = String(opts.historyIndex);
-    if (opts && opts.historyId !== null && opts.historyId !== undefined) msgEl.dataset.historyId = String(opts.historyId);
-    if (opts && opts.createdAt) msgEl.dataset.createdAt = String(opts.createdAt);
 
     const nowStr = (opts && opts.createdAt) ? formatDateTime(opts.createdAt) : new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     const senderName = sender === "user" ? "You" : "Jarvis";
