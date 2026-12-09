@@ -19,6 +19,7 @@ from app.api.schemas import (
     PageReadResponse,
     ReminderCreateRequest,
     ReminderResponse,
+    PushSubscribeRequest,
     MemoryCreateRequest,
     MemoryResponse,
     MemoryStatusResponse,
@@ -142,6 +143,17 @@ from app.tools.briefing_tools import build_daily_briefing
 from app.tools.gmail_tools import list_gmail_messages, summarize_gmail_messages
 from app.tools.calendar_tools import list_calendar_events, summarize_calendar_events
 from app.core.connectors_catalog import build_catalog, catalog_counts
+from app.core.push_notifications import (
+    DeadSubscriptionError,
+    add_subscription,
+    check_due_reminders,
+    check_test_throttle,
+    list_subscriptions,
+    remove_all_subscriptions,
+    remove_subscription,
+    send_push,
+    vapid_configured,
+)
 from app.tools.google_workspace_tools import (
     list_drive_files,
     list_google_contacts,
@@ -676,6 +688,149 @@ async def delete_reminder_endpoint(
             detail=res.error,
         )
     return res.output
+
+
+# --- Piece 8: Push Notifications Endpoints ---
+
+@router.get("/notifications/status", tags=["Notifications"])
+async def notifications_status(user: UserIdentity = Depends(require_user)):
+    """Push notification status for the signed-in user.
+
+    ``enabled`` is true only when VAPID is configured AND the user has
+    at least one subscription. The public key is safe to expose — it is
+    public by design; the private key never leaves the server.
+    """
+    subs = list_subscriptions(user)
+    configured = vapid_configured()
+    return {
+        "vapid_configured": configured,
+        "vapid_public_key": settings.VAPID_PUBLIC_KEY if configured else None,
+        "enabled": configured and len(subs) > 0,
+        "subscriptions_count": len(subs),
+    }
+
+
+@router.post("/notifications/subscribe", status_code=status.HTTP_201_CREATED, tags=["Notifications"])
+async def notifications_subscribe(request: Request, user: UserIdentity = Depends(require_user)):
+    """Subscribe this browser/device to push notifications.
+
+    The body is parsed by hand (not a typed parameter) so every invalid
+    shape — bad JSON, missing endpoint/keys, http:// endpoint — answers
+    400, never FastAPI's 422.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Request body must be valid JSON.",
+        )
+    if not isinstance(body, dict):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Request body must be a JSON object with endpoint and keys.",
+        )
+    try:
+        req = PushSubscribeRequest.model_validate(body)
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid push subscription: endpoint and keys.p256dh / keys.auth are required.",
+        )
+    if not vapid_configured():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Push notifications are not configured on the server (VAPID keys missing).",
+        )
+    try:
+        subs = add_subscription(user, {
+            "endpoint": req.endpoint,
+            "keys": {
+                "p256dh": req.keys.p256dh if req.keys else None,
+                "auth": req.keys.auth if req.keys else None,
+            },
+        })
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    return {"subscriptions_count": len(subs)}
+
+
+@router.delete("/notifications/subscriptions", tags=["Notifications"])
+async def notifications_unsubscribe_all(user: UserIdentity = Depends(require_user)):
+    """Remove all push subscriptions for the signed-in user."""
+    remove_all_subscriptions(user)
+    return {"deleted": True, "subscriptions_count": 0}
+
+
+@router.post("/notifications/test", tags=["Notifications"])
+async def notifications_test(user: UserIdentity = Depends(require_user)):
+    """Send a test push to all of the user's subscriptions.
+
+    Throttled to 1 call per 60 s per user (429 with Retry-After).
+    Dead subscriptions (410/404 from the push service) are pruned.
+    The 503 checks run before the throttle: a misconfigured service
+    must not burn the user's throttle budget.
+    """
+    if not vapid_configured():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Push notifications are not configured on the server (VAPID keys missing).",
+        )
+    subs = list_subscriptions(user)
+    if not subs:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="No push subscriptions: enable notifications in Settings → Notifications first.",
+        )
+    if not check_test_throttle(user, "test"):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Test notification throttled: try again in a minute.",
+            headers={"Retry-After": "60"},
+        )
+    payload = {
+        "title": "Jarvis",
+        "body": "Test notification — push is working.",
+        "tag": "jarvis-test",
+        "url": "/mobile/",
+        "type": "test",
+    }
+    sent = 0
+    failed = 0
+    pruned = 0
+    for sub in list(subs):
+        try:
+            if send_push(sub, payload):
+                sent += 1
+            else:
+                failed += 1
+        except DeadSubscriptionError:
+            remove_subscription(user, sub.get("endpoint", ""))
+            pruned += 1
+    return {"sent": sent, "failed": failed, "pruned": pruned}
+
+
+@router.post("/notifications/check-due", tags=["Notifications"])
+async def notifications_check_due(user: UserIdentity = Depends(require_user)):
+    """Send pushes for the user's reminders whose due time has arrived.
+
+    Throttled to 1 call per 30 s per user — a throttled call answers 200
+    with ``throttled: true`` (never an error: the frontend calls this on
+    load). With no subscriptions the sweep still runs and answers 200
+    with an empty notified list — notifications simply being off must
+    never look like a failure. The VAPID check runs before the throttle
+    so a misconfigured service does not burn the throttle budget.
+    """
+    if not vapid_configured():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Push notifications are not configured on the server (VAPID keys missing).",
+        )
+    if not check_test_throttle(user, "check-due"):
+        return {"checked": 0, "notified": [], "failed": 0, "pruned": 0, "throttled": True}
+    result = check_due_reminders(user)
+    result["throttled"] = False
+    return result
 
 
 # --- Phase 4: Memory Endpoints ---

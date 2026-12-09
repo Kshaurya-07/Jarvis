@@ -70,6 +70,10 @@ CREATE TABLE IF NOT EXISTS jarvis_reminders (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     completed_at TIMESTAMPTZ
 );
+-- Piece 8: parsed due time (ISO-8601 UTC) for push notifications. The
+-- free-text due_time stays the source of truth; due_at is derived from
+-- it at insert time and is NULL when it cannot be parsed.
+ALTER TABLE jarvis_reminders ADD COLUMN IF NOT EXISTS due_at TIMESTAMPTZ;
 CREATE TABLE IF NOT EXISTS jarvis_user_keys (
     user_ns TEXT PRIMARY KEY REFERENCES jarvis_users(user_ns) ON DELETE CASCADE,
     encrypted_key BYTEA NOT NULL,
@@ -1126,6 +1130,22 @@ class FileUserStore(UserStore):
                     path.unlink()
             except Exception:
                 pass
+        # Push subscriptions are live delivery endpoints too: a wipe must
+        # stop push notifications for this user. (Other settings, e.g.
+        # memory_enabled, survive — they are preferences, not delivery.)
+        settings_data = self._read_settings(user)
+        removed = 0
+        for key in ("push_subscriptions", "push_notified_reminder_ids"):
+            if key in settings_data:
+                del settings_data[key]
+                removed += 1
+        if removed:
+            p = self._settings_file(user)
+            try:
+                p.write_text(json.dumps(settings_data), encoding="utf-8")
+            except Exception:
+                pass
+        counts["push_settings"] = removed
         return counts
 
     # per-user settings (one JSON file per user under their data dir)
@@ -1375,7 +1395,7 @@ class PostgresUserStore(UserStore):
 
     # reminders
     def list_reminders(self, user, include_completed=False):
-        sql = ("SELECT id, title, due_time, notes, completed, created_at, completed_at "
+        sql = ("SELECT id, title, due_time, notes, completed, created_at, completed_at, due_at "
                "FROM jarvis_reminders WHERE user_ns=%s")
         params: list = [user.namespace]
         if not include_completed:
@@ -1386,35 +1406,42 @@ class PostgresUserStore(UserStore):
         for r in rows:
             r["created_at"] = r["created_at"].isoformat() if r.get("created_at") else _utcnow_iso()
             r["completed_at"] = r["completed_at"].isoformat() if r.get("completed_at") else None
+            r["due_at"] = r["due_at"].isoformat() if r.get("due_at") else None
             out.append(r)
         return out
 
     def add_reminder(self, user, title, due_time, notes):
+        # Local import: push_notifications imports this module's
+        # get_user_store, so a top-level import would be a cycle.
+        from app.core.push_notifications import parse_due_time
+
         rid = f"rem_{secrets.token_hex(4)}"
         now = _utcnow_iso()
+        due_at = parse_due_time(due_time.strip())
         self._exec(
             "INSERT INTO jarvis_users (user_ns, email, display_name) VALUES (%s, %s, %s) "
             "ON CONFLICT (user_ns) DO NOTHING",
             (user.namespace, user.email, user.name),
         )
         self._exec(
-            "INSERT INTO jarvis_reminders (id, user_ns, title, due_time, notes) VALUES (%s, %s, %s, %s, %s)",
-            (rid, user.namespace, title.strip(), due_time.strip(), notes.strip() if notes else None),
+            "INSERT INTO jarvis_reminders (id, user_ns, title, due_time, notes, due_at) VALUES (%s, %s, %s, %s, %s, %s)",
+            (rid, user.namespace, title.strip(), due_time.strip(), notes.strip() if notes else None, due_at),
         )
         return {"id": rid, "title": title.strip(), "due_time": due_time.strip(),
                 "notes": notes.strip() if notes else None, "completed": False,
-                "created_at": now, "completed_at": None}
+                "created_at": now, "completed_at": None, "due_at": due_at}
 
     def complete_reminder(self, user, reminder_id):
         row = self._exec(
             "UPDATE jarvis_reminders SET completed=TRUE, completed_at=now() "
-            "WHERE user_ns=%s AND id=%s RETURNING id, title, due_time, notes, completed, created_at, completed_at",
+            "WHERE user_ns=%s AND id=%s RETURNING id, title, due_time, notes, completed, created_at, completed_at, due_at",
             (user.namespace, reminder_id), fetch_one=True,
         )
         if not row:
             return None
         row["created_at"] = row["created_at"].isoformat() if row.get("created_at") else _utcnow_iso()
         row["completed_at"] = row["completed_at"].isoformat() if row.get("completed_at") else None
+        row["due_at"] = row["due_at"].isoformat() if row.get("due_at") else None
         return row
 
     def delete_reminder(self, user, reminder_id):
@@ -1424,7 +1451,7 @@ class PostgresUserStore(UserStore):
 
     def get_reminder(self, user, reminder_id):
         rows = self._fetch(
-            "SELECT id, title, due_time, notes, completed, created_at, completed_at "
+            "SELECT id, title, due_time, notes, completed, created_at, completed_at, due_at "
             "FROM jarvis_reminders WHERE user_ns=%s AND id=%s",
             (user.namespace, reminder_id),
         )
@@ -1433,6 +1460,7 @@ class PostgresUserStore(UserStore):
         r = rows[0]
         r["created_at"] = r["created_at"].isoformat() if r.get("created_at") else _utcnow_iso()
         r["completed_at"] = r["completed_at"].isoformat() if r.get("completed_at") else None
+        r["due_at"] = r["due_at"].isoformat() if r.get("due_at") else None
         return r
 
     # BYOK key
@@ -1892,6 +1920,15 @@ class PostgresUserStore(UserStore):
                              ("jarvis_device_pairing_codes", "pairing_codes")):
             n = self._exec(f"DELETE FROM {table} WHERE user_ns=%s", (user.namespace,))
             counts[label] = n or 0
+        # Push subscriptions are live delivery endpoints: a wipe must stop
+        # push notifications for this user (other settings survive — they
+        # are preferences, not delivery).
+        n = self._exec(
+            "DELETE FROM jarvis_user_settings WHERE user_ns=%s "
+            "AND setting_key IN ('push_subscriptions', 'push_notified_reminder_ids')",
+            (user.namespace,),
+        )
+        counts["push_settings"] = n or 0
         counts["screenshots"] = 0  # screenshots cannot exist in cloud mode
         return counts
 

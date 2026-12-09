@@ -415,6 +415,14 @@ document.addEventListener("DOMContentLoaded", () => {
       // cues now, so a signed-in user sees them at a glance instead of
       // waiting for the next 60s tick.
       refreshPresenceSignals();
+      // Piece 8: auth just resolved — refresh the notification state and
+      // check for due reminders. Only when signed in; both are silent
+      // no-ops otherwise. Boot and visibilitychange both flow through
+      // refreshMe(), so this covers both.
+      if (meState.authenticated) {
+        loadNotificationsStatus();
+        checkDueReminders();
+      }
     } catch (e) {
       /* Offline — the health check already shows the state. */
     }
@@ -1159,6 +1167,187 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // --- Piece 8: proactive push notifications (Phase 1) ---
+  // Opt-in reminders only. Real state only: the status line always shows
+  // what is actually true (enabled / disabled / unsupported / blocked /
+  // not set up on the server) and never claims notifications are on
+  // when they are not. Nothing sensitive is stored here.
+  const notificationsStatusEl = document.getElementById("notifications-status");
+  const notificationsEnableBtn = document.getElementById("notifications-enable-btn");
+  const notificationsDisableBtn = document.getElementById("notifications-disable-btn");
+  const notificationsTestBtn = document.getElementById("notifications-test-btn");
+  const notificationsTestStatusEl = document.getElementById("notifications-test-status");
+  let notificationsStatus = null; // last /api/notifications/status response
+
+  function setNotificationsStatus(msg) {
+    if (notificationsStatusEl) notificationsStatusEl.textContent = msg || "";
+  }
+
+  function setNotificationsTestStatus(msg) {
+    if (notificationsTestStatusEl) notificationsTestStatusEl.textContent = msg || "";
+  }
+
+  function showNotificationsButtons(enable, disable, test) {
+    if (notificationsEnableBtn) notificationsEnableBtn.style.display = enable ? "" : "none";
+    if (notificationsDisableBtn) notificationsDisableBtn.style.display = disable ? "" : "none";
+    if (notificationsTestBtn) notificationsTestBtn.style.display = test ? "" : "none";
+  }
+
+  function notificationsSupported() {
+    return ("serviceWorker" in navigator) && ("PushManager" in window) && ("Notification" in window);
+  }
+
+  // Standard VAPID public-key conversion for pushManager.subscribe().
+  function urlBase64ToUint8Array(base64String) {
+    const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+    const rawData = window.atob(base64);
+    const outputArray = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; ++i) {
+      outputArray[i] = rawData.charCodeAt(i);
+    }
+    return outputArray;
+  }
+
+  async function loadNotificationsStatus() {
+    if (!meState.authenticated) {
+      setNotificationsStatus("Sign in to manage notifications.");
+      showNotificationsButtons(false, false, false);
+      return;
+    }
+    if (!notificationsSupported()) {
+      setNotificationsStatus("Push notifications are not supported in this browser.");
+      showNotificationsButtons(false, false, false);
+      return;
+    }
+    if (Notification.permission === "denied") {
+      setNotificationsStatus("Notifications are blocked for this site — allow them in your browser settings.");
+      showNotificationsButtons(false, false, false);
+      return;
+    }
+    setNotificationsStatus("Checking…");
+    try {
+      const resp = await apiFetch("/api/notifications/status", { cache: "no-store" });
+      if (resp.status === 401) {
+        setNotificationsStatus("Sign in to manage notifications.");
+        showNotificationsButtons(false, false, false);
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      notificationsStatus = await resp.json();
+      if (!notificationsStatus.vapid_configured) {
+        setNotificationsStatus("Notifications are not set up on the server yet.");
+        showNotificationsButtons(false, false, false);
+        return;
+      }
+      if (notificationsStatus.enabled) {
+        setNotificationsStatus("Notifications are on — Jarvis will notify you when a reminder is due.");
+        showNotificationsButtons(false, true, true);
+      } else {
+        setNotificationsStatus("Notifications are off.");
+        showNotificationsButtons(true, false, false);
+      }
+    } catch (err) {
+      setNotificationsStatus("Couldn't check notification status — please try again.");
+      showNotificationsButtons(false, false, false);
+    }
+  }
+
+  async function enableNotifications() {
+    if (!notificationsSupported()) {
+      setNotificationsStatus("Push notifications are not supported in this browser.");
+      return;
+    }
+    if (!notificationsStatus || !notificationsStatus.vapid_public_key) {
+      await loadNotificationsStatus();
+      if (!notificationsStatus || !notificationsStatus.vapid_public_key) return;
+    }
+    try {
+      if (Notification.permission === "default") {
+        const permission = await Notification.requestPermission();
+        if (permission !== "granted") {
+          loadNotificationsStatus();
+          return;
+        }
+      } else if (Notification.permission !== "granted") {
+        loadNotificationsStatus();
+        return;
+      }
+      setNotificationsStatus("Enabling…");
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(notificationsStatus.vapid_public_key),
+      });
+      const resp = await apiFetch("/api/notifications/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(sub.toJSON()),
+      });
+      if (resp.status === 503) {
+        setNotificationsStatus("Notifications are not set up on the server yet.");
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      loadNotificationsStatus();
+    } catch (err) {
+      setNotificationsStatus("Couldn't enable notifications — please try again.");
+    }
+  }
+
+  async function disableNotifications() {
+    try {
+      setNotificationsStatus("Disabling…");
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.getSubscription();
+      if (sub) await sub.unsubscribe();
+      const resp = await apiFetch("/api/notifications/subscriptions", { method: "DELETE" });
+      if (!resp.ok && resp.status !== 401) throw new Error("HTTP " + resp.status);
+      loadNotificationsStatus();
+    } catch (err) {
+      setNotificationsStatus("Couldn't disable notifications — please try again.");
+    }
+  }
+
+  async function sendTestNotification() {
+    setNotificationsTestStatus("Sending…");
+    try {
+      const resp = await apiFetch("/api/notifications/test", { method: "POST" });
+      if (resp.status === 503) {
+        setNotificationsTestStatus("No devices subscribed.");
+        return;
+      }
+      if (resp.status === 429) {
+        setNotificationsTestStatus("Too many test notifications — please wait a bit and try again.");
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const data = await resp.json();
+      if (data.sent > 0) {
+        setNotificationsTestStatus("Test sent — check your notifications.");
+      } else {
+        setNotificationsTestStatus("No devices subscribed.");
+      }
+    } catch (err) {
+      setNotificationsTestStatus("Couldn't send a test notification — please try again.");
+    }
+  }
+
+  // Fire-and-forget: asks the server to notify about reminders that are
+  // due. Never shows UI and never throws — a failure here is silent.
+  async function checkDueReminders() {
+    if (!meState.authenticated) return;
+    try {
+      await apiFetch("/api/notifications/check-due", { method: "POST" });
+    } catch (_) {
+      /* Silent — due checks must never disturb chat or any other view. */
+    }
+  }
+
+  if (notificationsEnableBtn) notificationsEnableBtn.addEventListener("click", enableNotifications);
+  if (notificationsDisableBtn) notificationsDisableBtn.addEventListener("click", disableNotifications);
+  if (notificationsTestBtn) notificationsTestBtn.addEventListener("click", sendTestNotification);
+
   if (apiBaseUrlInput) {
     apiBaseUrlInput.value = safeLocalGet(API_BASE_URL_KEY);
     apiBaseUrlInput.addEventListener("change", () => {
@@ -1896,7 +2085,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (name === "activity") loadActivity();
     if (name === "devices") { loadDevices(); startDevicesAutoRefresh(); }
     else stopDevicesAutoRefresh();
-    if (name === "settings") { loadDataBackups(); loadDevicesSummary(); }
+    if (name === "settings") { loadDataBackups(); loadDevicesSummary(); if (meState.authenticated) loadNotificationsStatus(); }
     if (name === "chat") chatStream.scrollTop = chatStream.scrollHeight;
   }
 

@@ -127,6 +127,15 @@ class Settings(BaseSettings):
     UPSTASH_REDIS_REST_URL: Optional[str] = None
     UPSTASH_REDIS_REST_TOKEN: Optional[str] = None
 
+    # --- Push notifications (Piece 8, Phase 1) ---------------------------
+    # VAPID keys for Web Push. The subject is the app URL
+    # (https://jarvis-kumar-shaurya.vercel.app/) — a URL is a valid VAPID
+    # subject; never a personal email. Keys come only from env vars, are
+    # never committed, and are never logged.
+    VAPID_PUBLIC_KEY: Optional[str] = None
+    VAPID_PRIVATE_KEY: Optional[str] = None
+    VAPID_SUBJECT: Optional[str] = None
+
     # Google OAuth & Integrations (Phase 6 - Read-Only Gmail & Calendar)
     GOOGLE_CLIENT_ID: Optional[str] = None
     GOOGLE_CLIENT_SECRET: Optional[str] = None

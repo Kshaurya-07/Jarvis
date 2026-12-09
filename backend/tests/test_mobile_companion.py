@@ -57,14 +57,19 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v7: Piece 7 presence states — bump on each shell change
+    # Caches app shell (v8: Piece 8 push notifications — bump on each shell change
     # so the new shell reaches users instead of the old cached one).
-    assert "jarvis-mobile-v7" in sw_code
+    assert "jarvis-mobile-v8" in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
     assert 'url.pathname.startsWith("/api")' in sw_code
     assert 'url.pathname.startsWith("/health")' in sw_code
+
+    # Piece 8: push + notification-click handlers for reminder notifications.
+    assert 'addEventListener("push"' in sw_code
+    assert 'addEventListener("notificationclick"' in sw_code
+    assert "showNotification" in sw_code
 
 
 def test_mobile_css_responsive_design(client):
@@ -118,6 +123,51 @@ def test_companion_alias_redirect(client):
     res = client.get("/companion", follow_redirects=False)
     assert res.status_code == 307
     assert res.headers["location"] == "/mobile/"
+
+
+def test_mobile_notifications_settings_section(client):
+    """Piece 8: the Notifications settings section renders honestly."""
+    res = client.get("/mobile/")
+    assert res.status_code == 200
+    html = res.text
+
+    for el_id in (
+        "notifications-status",
+        "notifications-enable-btn",
+        "notifications-disable-btn",
+        "notifications-test-btn",
+        "notifications-test-status",
+    ):
+        assert f'id="{el_id}"' in html
+
+    # Honest subtext: no wake-the-device claim.
+    assert "cannot wake your device on its own yet" in html
+
+
+def test_mobile_notifications_js(client):
+    """Piece 8: app.js wires the notifications API end to end."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    for fn_name in (
+        "loadNotificationsStatus",
+        "enableNotifications",
+        "disableNotifications",
+        "sendTestNotification",
+        "checkDueReminders",
+        "urlBase64ToUint8Array",
+    ):
+        assert fn_name in js
+
+    for endpoint in (
+        "/api/notifications/status",
+        "/api/notifications/subscribe",
+        "/api/notifications/subscriptions",
+        "/api/notifications/test",
+        "/api/notifications/check-due",
+    ):
+        assert endpoint in js
 
 
 def test_mobile_network_option_b_guard(client):

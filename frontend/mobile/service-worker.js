@@ -1,5 +1,5 @@
 // Jarvis Mobile Companion Service Worker
-const CACHE_NAME = "jarvis-mobile-v7";
+const CACHE_NAME = "jarvis-mobile-v8";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -109,6 +109,44 @@ self.addEventListener("fetch", (event) => {
       }).catch(() => cachedResponse || new Response("Offline", { status: 504 }));
 
       return cachedResponse || fetchPromise;
+    })
+  );
+});
+
+// Piece 8: proactive push notifications (Phase 1 — reminders only).
+// The server sends JSON {title, body, tag, url, type, reminder_id};
+// anything else falls back to plain text, then to a default body.
+self.addEventListener("push", (event) => {
+  let data = {};
+  if (event.data) {
+    try {
+      data = event.data.json();
+    } catch (_) {
+      data = { body: event.data.text() };
+    }
+  }
+  const body = data.body || "Jarvis has an update for you.";
+  event.waitUntil(
+    self.registration.showNotification("Jarvis", {
+      body: body,
+      tag: data.tag || "jarvis",
+      data: { url: (data.url || "/mobile/"), type: data.type || "update" },
+      requireInteraction: false,
+    })
+  );
+});
+
+// Tapping a notification opens the Companion, or focuses it if it is
+// already open in a tab.
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const url = (event.notification.data && event.notification.data.url) || "/mobile/";
+  event.waitUntil(
+    clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if (client.url.includes("/mobile/")) return client.focus();
+      }
+      return clients.openWindow(url);
     })
   );
 });

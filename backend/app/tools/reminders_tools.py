@@ -21,6 +21,9 @@ class Reminder(BaseModel):
         default_factory=lambda: datetime.datetime.now(datetime.timezone.utc).isoformat()
     )
     completed_at: Optional[str] = None
+    # Parsed due time (ISO-8601 UTC) or None when due_time is unparseable.
+    # Piece 8: computed in RemindersStorage.add via parse_due_time.
+    due_at: Optional[str] = None
 
 
 class RemindersStorage:
@@ -67,6 +70,11 @@ class RemindersStorage:
         return None
 
     def add(self, title: str, due_time: str, notes: Optional[str] = None) -> Reminder:
+        # Local import: parse_due_time lives in app.core, which imports
+        # the store — importing it at module level would be a cycle
+        # (store imports this module for RemindersStorage).
+        from app.core.push_notifications import parse_due_time
+
         raw = self._load_raw()
         new_id = f"rem_{secrets.token_hex(4)}"
         reminder = Reminder(
@@ -75,6 +83,7 @@ class RemindersStorage:
             due_time=due_time.strip(),
             notes=notes.strip() if notes else None,
             completed=False,
+            due_at=parse_due_time(due_time.strip()),
         )
         raw.append(reminder.model_dump())
         self._save_raw(raw)
@@ -107,7 +116,9 @@ reminders_storage = RemindersStorage()
 
 DISCLAIMER_TEXT = (
     "Note: Reminders are stored in your Jarvis cloud account and shown when you open the app. "
-    "There are no push notifications yet — check the app for what's due."
+    "Push notifications are opt-in — enable them in Settings → Notifications. "
+    "Reminders with a clear date/time can notify you when they are due; "
+    "natural-language due times that can't be parsed into a date/time won't notify."
 )
 
 

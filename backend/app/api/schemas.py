@@ -125,6 +125,26 @@ class ReminderResponse(BaseModel):
     completed: bool
     created_at: str
     completed_at: Optional[str] = None
+    # Parsed due time (ISO-8601 UTC, Asia/Kolkata interpretation) or None
+    # when the free-text due_time could not be parsed. Added in Piece 8.
+    due_at: Optional[str] = None
+
+
+# --- Piece 8 Schemas (Push Notifications) ---
+
+class PushSubscriptionKeys(BaseModel):
+    """Web Push subscription keys (public key material only — the VAPID
+    private key never leaves the server). Fields are deliberately
+    Optional so the endpoint can answer 400, not FastAPI's 422, for
+    every invalid shape."""
+    p256dh: Optional[str] = None
+    auth: Optional[str] = None
+
+
+class PushSubscribeRequest(BaseModel):
+    """Payload to subscribe a browser/device to push notifications."""
+    endpoint: Optional[str] = None
+    keys: Optional[PushSubscriptionKeys] = None
 
 
 class MemoryCreateRequest(BaseModel):
