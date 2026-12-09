@@ -19,6 +19,12 @@ document.addEventListener("DOMContentLoaded", () => {
   const chatStream = document.getElementById("chat-stream");
   const commandInput = document.getElementById("command-input");
   const sendBtn = document.getElementById("send-btn");
+  // Piece 17: trace panel ("Watch it think") — Chat view only.
+  const tracePanel = document.getElementById("trace-panel");
+  const traceToggleBtn = document.getElementById("trace-toggle-btn");
+  const traceStatusEl = document.getElementById("trace-status");
+  const traceEmptyEl = document.getElementById("trace-empty");
+  const traceStepsEl = document.getElementById("trace-steps");
   const voiceBtn = document.getElementById("voice-btn");
   const quickChips = document.querySelectorAll(".chip");
   const appFooter = document.getElementById("app-footer");
@@ -159,6 +165,11 @@ document.addEventListener("DOMContentLoaded", () => {
   // or clear the current utterance's progress.
   let lastReplayableReplyText = null;
   let lastAssistantMessageEl = null;
+  // Piece 17: streaming trace — real SSE events only, never invented.
+  // tracePendingToolSteps holds tool_call steps still awaiting their
+  // tool_result, matched by tool name (most recent first).
+  let traceTurnStartMs = 0;
+  let tracePendingToolSteps = [];
   let speechProgressTotal = 0;
   let speechProgressStartMs = 0;
   let speechUtteranceSeq = 0;
@@ -2079,6 +2090,340 @@ document.addEventListener("DOMContentLoaded", () => {
     return fallback;
   }
 
+  // --- Streaming trace panel (Piece 17) ---
+  // Every step comes from a real SSE event — meta, tool_call,
+  // tool_result, done — never invented or scripted. Durations are real
+  // milliseconds since the turn started.
+  function traceSetStatus(text) {
+    if (traceStatusEl) traceStatusEl.textContent = text;
+  }
+  function traceSetExpanded(expanded) {
+    if (!tracePanel) return;
+    tracePanel.classList.toggle("trace-collapsed", !expanded);
+    if (traceToggleBtn) traceToggleBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
+  }
+  function traceShowEmptyIfIdle() {
+    // Idle with no steps yet: the honest empty state. Never shown while
+    // steps exist — a completed trace stays visible after done.
+    if (traceEmptyEl) {
+      traceEmptyEl.style.display = (!traceStepsEl || traceStepsEl.children.length === 0) ? "" : "none";
+    }
+  }
+  function traceResetTurn() {
+    traceTurnStartMs = Date.now();
+    tracePendingToolSteps = [];
+    if (traceStepsEl) traceStepsEl.innerHTML = "";
+    if (traceEmptyEl) traceEmptyEl.style.display = "none";
+    traceSetStatus("Thinking…");
+    traceSetExpanded(true); // auto-expand while a request is in flight
+  }
+  function traceElapsedMs() {
+    return Date.now() - traceTurnStartMs;
+  }
+  function traceAddStep(label, status, durationMs) {
+    if (!traceStepsEl) return null;
+    const li = document.createElement("li");
+    li.className = "trace-step"
+      + (status === "done" ? " trace-step-done" : status === "failed" ? " trace-step-failed" : "");
+    const dot = document.createElement("span");
+    dot.className = "trace-step-dot";
+    dot.setAttribute("aria-hidden", "true");
+    const labelEl = document.createElement("span");
+    labelEl.className = "trace-step-label";
+    labelEl.textContent = label;
+    const durEl = document.createElement("span");
+    durEl.className = "trace-step-duration";
+    if (typeof durationMs === "number") durEl.textContent = durationMs + " ms";
+    li.appendChild(dot);
+    li.appendChild(labelEl);
+    li.appendChild(durEl);
+    traceStepsEl.appendChild(li);
+    if (traceEmptyEl) traceEmptyEl.style.display = "none";
+    return li;
+  }
+  function traceCompleteStep(stepEl, success) {
+    if (!stepEl) return;
+    stepEl.classList.remove("trace-step-done", "trace-step-failed");
+    stepEl.classList.add(success ? "trace-step-done" : "trace-step-failed");
+    const durEl = stepEl.querySelector(".trace-step-duration");
+    if (durEl) durEl.textContent = traceElapsedMs() + " ms";
+  }
+  function traceFailPendingSteps() {
+    // The turn ended before these tool calls reported back — they did
+    // not complete, so they are failed, not left pending forever.
+    for (const pending of tracePendingToolSteps) {
+      traceCompleteStep(pending.stepEl, false);
+    }
+    tracePendingToolSteps = [];
+  }
+  function traceFinishTurn() {
+    const ms = traceElapsedMs();
+    traceAddStep("Done in " + ms + " ms", "done", ms);
+    traceSetStatus("Done in " + ms + " ms");
+  }
+  // The header button toggles the panel collapsed/expanded afterwards
+  // (session-only, no persistence). While a request is in flight the
+  // panel auto-expands on send; the user can still collapse it.
+  if (traceToggleBtn) {
+    traceToggleBtn.addEventListener("click", () => {
+      traceSetExpanded(tracePanel ? tracePanel.classList.contains("trace-collapsed") : true);
+    });
+  }
+
+  // Shared post-reply block for the streaming and non-streaming paths:
+  // Replay, TTS (with the Piece 13 held-pause logic), presence, then
+  // the confirmation / presence-signal refresh. One copy, so the two
+  // paths cannot drift — behaviour unchanged from the old inline block.
+  async function finishTurn(data) {
+    // Piece 14: this is now the most recent assistant reply — the
+    // one Replay offers. (Error / stop messages never reach here.)
+    markReplayableReply(data.reply);
+
+    // Optional Text-to-Speech
+    if (ttsToggle.checked && "speechSynthesis" in window && data.reply) {
+      if (presencePaused && pauseKind === "held") {
+        // Piece 13: the user paused while the request was in flight.
+        // The request was NOT suspended — it just finished. Only the
+        // reply's DELIVERY is held: it is already shown as text above
+        // and is spoken when the user resumes. If there is nothing
+        // speakable, there is nothing to hold — clear the pause and
+        // complete the turn normally.
+        if (!cleanSpeechText(data.reply)) {
+          clearPausedState();
+          showPresenceDone();
+        } else {
+          heldReplyText = data.reply;
+          updatePresence();
+        }
+      } else {
+        // The reply will be spoken: celebrate when speaking ends.
+        presenceDoneAfterSpeaking = true;
+        speakResponse(data.reply);
+      }
+    } else {
+      // No speech: celebrate the completed turn right away. A held
+      // pause ends here too — the reply arrived with nothing to
+      // speak (or TTS was switched off mid-flight), so there is
+      // nothing left to hold for Resume.
+      if (presencePaused) clearPausedState();
+      showPresenceDone();
+    }
+
+    // Check if any confirmation was requested
+    await checkForPendingConfirmations();
+    // Piece 7: a turn can also leave a gated device command waiting —
+    // re-sync all presence signals now, not just on the next 60s tick.
+    await refreshPresenceSignals();
+  }
+
+  // Map a non-ok chat response to the same friendly errors as before.
+  // Shared by the stream attempt (no fallback on HTTP errors) and the
+  // non-streaming path — one mapping, so the two cannot drift.
+  async function throwChatHttpError(response) {
+    const errData = await response.json().catch(() => ({}));
+    if (response.status === 401) {
+      throw new Error("Please sign in with Google first — tap Settings, then Sign in with Google.");
+    }
+    if (response.status === 429) {
+      throw new Error(friendlyDetail(errData.detail, "Too many requests — please wait a little and try again."));
+    }
+    if (response.status === 504 || response.status === 408) {
+      // Vercel gateway timeout: the chat function ran past its 10s
+      // limit (usually Gemini being slow/overloaded). Never show the
+      // raw "HTTP 504" to the user.
+      throw new Error("That took too long — please try again.");
+    }
+    throw new Error(friendlyDetail(errData.detail, "Something went wrong — please try again."));
+  }
+
+  async function sendChatNonStreaming(text) {
+    // Today's /api/chat path, unchanged: the stream fallback calls this
+    // when no SSE event has arrived yet, and it runs the same error
+    // mapping as the stream's non-ok responses.
+    const response = await apiFetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: text }),
+      signal: activeAbortController.signal,
+    });
+    if (!response.ok) await throwChatHttpError(response);
+    const data = await response.json();
+    appendMessage("assistant", data.reply, data.tools_executed);
+    return data;
+  }
+
+  async function sendChatStream(text, streamBubble, streamBody) {
+    // Piece 17: POST /api/chat/stream and parse its SSE events
+    // (`event: <type>\ndata: <json>\n\n`). Returns:
+    //   { outcome: "done", data } — `done` arrived; the bubble is
+    //     finalised with the authoritative reply + tool pills.
+    //   { outcome: "fallback" } — nothing arrived yet and the stream
+    //     could not be read (network drop / no readable body); the
+    //     caller retries once via /api/chat. Usage is recorded only
+    //     on `done`, so this cannot double-charge.
+    //   { outcome: "error-shown" } — an `error` event, or the stream
+    //     died after events arrived; the failure is already in the
+    //     chat (partial text kept, or the error shown as the reply).
+    // Non-ok HTTP responses throw via the shared mapping (no
+    // fallback — an HTTP error is a real answer from the server).
+    // AbortError propagates to the caller's stop handling.
+    let response;
+    try {
+      response = await apiFetch("/api/chat/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: text }),
+        signal: activeAbortController.signal,
+      });
+    } catch (err) {
+      if (err.name === "AbortError") throw err;
+      if (err.name === "TypeError") return { outcome: "fallback" };
+      if (streamBubble) streamBubble.remove();
+      throw err;
+    }
+    if (!response.ok) {
+      if (streamBubble) streamBubble.remove();
+      await throwChatHttpError(response);
+    }
+    if (!response.body) return { outcome: "fallback" };
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let eventName = "";
+    let dataLines = [];
+    let eventsSeen = false;
+    let streamedText = "";
+    let streamOutcome = null;
+
+    const showStreamError = (message) => {
+      // An `error` event: the partial text stays in the bubble; the
+      // error is a separate assistant message, exactly like today's
+      // error path. With no text yet, the error IS the assistant
+      // reply (the empty bubble is removed first, so no stray empty
+      // bubble remains).
+      if (!streamedText && streamBubble) streamBubble.remove();
+      appendMessage("assistant", "Error: " + message);
+      traceFailPendingSteps();
+      traceSetStatus("Error");
+      setPresenceError();
+      clearPausedState();
+    };
+
+    const showStreamTimeout = () => {
+      // The stream died after events arrived: keep the partial text
+      // and say so, exactly like today's TypeError path — never a
+      // silent retry, never a fallback once an event has arrived.
+      appendMessage("assistant", "That took too long — please try again.");
+      traceFailPendingSteps();
+      traceSetStatus("Error");
+      setPresenceError();
+      clearPausedState();
+    };
+
+    const handleSseEvent = (type, data) => {
+      if (type === "meta") {
+        // First event: the trace's first step comes from this, never
+        // guessed — fast path skips tools, tool path needs them.
+        traceAddStep(
+          data && data.fast_path
+            ? "Direct answer — no tools needed"
+            : "Checking what tools are needed…",
+          "done",
+          traceElapsedMs()
+        );
+      } else if (type === "text") {
+        if (data && typeof data.text === "string") {
+          streamedText += data.text;
+          if (streamBody) {
+            streamBody.innerHTML = formatMessageBody(streamedText);
+            chatStream.scrollTop = chatStream.scrollHeight;
+          }
+        }
+      } else if (type === "tool_call") {
+        const toolName = (data && data.tool_name) || "tool";
+        const stepEl = traceAddStep("Called " + toolName, "pending");
+        tracePendingToolSteps.push({ toolName, stepEl });
+      } else if (type === "tool_result") {
+        const toolName = data && data.tool_name;
+        for (let i = tracePendingToolSteps.length - 1; i >= 0; i--) {
+          if (tracePendingToolSteps[i].toolName === toolName) {
+            const pending = tracePendingToolSteps.splice(i, 1)[0];
+            traceCompleteStep(pending.stepEl, data ? data.success !== false : true);
+            break;
+          }
+        }
+      } else if (type === "done") {
+        // Authoritative reply, in case the streamed text drifted.
+        if (streamBody) streamBody.innerHTML = formatMessageBody(data.reply || streamedText);
+        attachToolPills(streamBubble, data.tools_executed);
+        traceFinishTurn();
+        streamOutcome = { outcome: "done", data };
+      } else if (type === "error") {
+        const message = (data && typeof data.message === "string" && data.message.trim())
+          ? data.message
+          : "Something went wrong — please try again.";
+        showStreamError(message);
+        streamOutcome = { outcome: "error-shown" };
+      }
+      // Unknown event types are ignored — never rendered as steps.
+    };
+
+    try {
+      for (;;) {
+        const { done: readerDone, value } = await reader.read();
+        if (readerDone || streamOutcome) break;
+        buffer += decoder.decode(value, { stream: true });
+        let newlineIdx;
+        while ((newlineIdx = buffer.indexOf("\n")) !== -1) {
+          let line = buffer.slice(0, newlineIdx);
+          buffer = buffer.slice(newlineIdx + 1);
+          if (line.endsWith("\r")) line = line.slice(0, -1);
+          if (line === "") {
+            // Blank line: dispatch the buffered event. A chunk may
+            // split a line mid-way — the buffer keeps the remainder
+            // until its newline arrives, so partial lines never parse.
+            if (dataLines.length > 0) {
+              eventsSeen = true;
+              const type = eventName;
+              const raw = dataLines.join("\n");
+              eventName = "";
+              dataLines = [];
+              let parsed = null;
+              try { parsed = JSON.parse(raw); } catch (_) { parsed = null; }
+              if (parsed) handleSseEvent(type, parsed);
+            } else {
+              eventName = "";
+            }
+            if (streamOutcome) break;
+          } else if (line.startsWith("event:")) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).replace(/^ /, ""));
+          }
+          // Lines starting with ":" are SSE comments — ignored.
+        }
+        if (streamOutcome) break;
+      }
+    } catch (err) {
+      if (err.name === "AbortError") throw err;
+      if (eventsSeen) {
+        // The stream died mid-turn: keep the partial text and say so
+        // honestly — never fall back once an event has arrived.
+        showStreamTimeout();
+        return { outcome: "error-shown" };
+      }
+      return { outcome: "fallback" };
+    }
+    if (streamOutcome) return streamOutcome;
+    // The stream ended without `done`:
+    if (eventsSeen) {
+      showStreamTimeout();
+      return { outcome: "error-shown" };
+    }
+    return { outcome: "fallback" };
+  }
+
   // --- Send Command Workflow ---
   async function handleSendCommand() {
     const text = commandInput.value.trim();
@@ -2112,92 +2457,54 @@ document.addEventListener("DOMContentLoaded", () => {
     // the old utterance's fraction must not linger into the new reply.
     resetSpeechProgress();
     setOperationActive(true);
+    // Piece 17: the trace resets for this turn and auto-expands.
+    traceResetTurn();
 
     try {
-      const response = await apiFetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text }),
-        signal: activeAbortController.signal,
-      });
-
-      if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        if (response.status === 401) {
-          throw new Error("Please sign in with Google first — tap Settings, then Sign in with Google.");
-        }
-        if (response.status === 429) {
-          throw new Error(friendlyDetail(errData.detail, "Too many requests — please wait a little and try again."));
-        }
-        if (response.status === 504 || response.status === 408) {
-          // Vercel gateway timeout: the chat function ran past its 10s
-          // limit (usually Gemini being slow/overloaded). Never show the
-          // raw "HTTP 504" to the user.
-          throw new Error("That took too long — please try again.");
-        }
-        throw new Error(friendlyDetail(errData.detail, "Something went wrong — please try again."));
+      // The empty assistant bubble goes up before the fetch so the
+      // user sees it immediately; `text` events fill it in.
+      appendMessage("assistant", "");
+      const streamBubble = chatStream.lastElementChild;
+      const streamBody = streamBubble ? streamBubble.querySelector(".message-body") : null;
+      const streamResult = await sendChatStream(text, streamBubble, streamBody);
+      if (streamResult.outcome === "done") {
+        await finishTurn(streamResult.data);
+      } else if (streamResult.outcome === "fallback") {
+        // No SSE event arrived and the stream could not be read: one
+        // retry over the plain /api/chat path, unchanged. Usage is
+        // recorded only on `done`, so this cannot double-charge.
+        if (streamBubble) streamBubble.remove();
+        const data = await sendChatNonStreaming(text);
+        traceFinishTurn();
+        await finishTurn(data);
       }
-
-      const data = await response.json();
-      appendMessage("assistant", data.reply, data.tools_executed);
-      // Piece 14: this is now the most recent assistant reply — the
-      // one Replay offers. (Error / stop messages never reach here.)
-      markReplayableReply(data.reply);
-
-      // Optional Text-to-Speech
-      if (ttsToggle.checked && "speechSynthesis" in window && data.reply) {
-        if (presencePaused && pauseKind === "held") {
-          // Piece 13: the user paused while the request was in flight.
-          // The request was NOT suspended — it just finished. Only the
-          // reply's DELIVERY is held: it is already shown as text above
-          // and is spoken when the user resumes. If there is nothing
-          // speakable, there is nothing to hold — clear the pause and
-          // complete the turn normally.
-          if (!cleanSpeechText(data.reply)) {
-            clearPausedState();
-            showPresenceDone();
-          } else {
-            heldReplyText = data.reply;
-            updatePresence();
-          }
-        } else {
-          // The reply will be spoken: celebrate when speaking ends.
-          presenceDoneAfterSpeaking = true;
-          speakResponse(data.reply);
-        }
-      } else {
-        // No speech: celebrate the completed turn right away. A held
-        // pause ends here too — the reply arrived with nothing to
-        // speak (or TTS was switched off mid-flight), so there is
-        // nothing left to hold for Resume.
-        if (presencePaused) clearPausedState();
-        showPresenceDone();
-      }
-
-      // Check if any confirmation was requested
-      await checkForPendingConfirmations();
-      // Piece 7: a turn can also leave a gated device command waiting —
-      // re-sync all presence signals now, not just on the next 60s tick.
-      await refreshPresenceSignals();
+      // "error-shown": the failure is already in the chat (partial
+      // text kept, or the error message shown as the reply) — the
+      // turn ends here, with no TTS and no confirmation refresh,
+      // exactly like today's error path.
     } catch (err) {
       if (err.name === "AbortError") {
         appendMessage("assistant", "Operation stopped by user.");
+        traceSetStatus("Stopped");
       } else if (err.name === "TypeError") {
         // The request never got a response (network dropped / fetch timed
         // out). Same friendly wording as a 504 — never "Failed to fetch".
         appendMessage("assistant", "That took too long — please try again.");
         setPresenceError();
+        traceSetStatus("Error");
         // No reply is coming, so a held pause ends here — Resume would
         // have nothing to play.
         clearPausedState();
       } else {
         appendMessage("assistant", `Error: ${err.message}`);
         setPresenceError();
+        traceSetStatus("Error");
         clearPausedState();
       }
     } finally {
       activeAbortController = null;
       setOperationActive(false);
+      traceShowEmptyIfIdle();
     }
   }
 
@@ -2251,6 +2558,28 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (_) {}
   });
 
+  // Tool pills, shared by appendMessage and the Piece 17 streaming
+  // bubble (finalised on `done`): one rendering, so the two paths
+  // cannot drift.
+  function toolPillsHtml(toolsExecuted) {
+    if (!toolsExecuted || toolsExecuted.length === 0) return "";
+    const pills = toolsExecuted.map((t) => {
+      const statusClass = t.success ? "tool-success" : "tool-failure";
+      return `<span class="tool-pill ${statusClass}">${escapeHtml(t.tool_name)}</span>`;
+    }).join("");
+    return `<div class="tool-pill-group"><span class="tool-pill-label">Tools:</span> ${pills}</div>`;
+  }
+
+  function attachToolPills(msgEl, toolsExecuted) {
+    // Apply toolPillsHtml to a bubble that already exists (the
+    // streaming bubble, finalised on `done`).
+    if (!msgEl) return;
+    const existing = msgEl.querySelector(".tool-pill-group");
+    if (existing) existing.remove();
+    const html = toolPillsHtml(toolsExecuted);
+    if (html) msgEl.insertAdjacentHTML("beforeend", html);
+  }
+
   // --- Chat Message Rendering ---
   function appendMessage(sender, text, toolsExecuted = []) {
     const msgEl = document.createElement("div");
@@ -2259,14 +2588,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     const senderName = sender === "user" ? "You" : "Jarvis";
 
-    let toolsHtml = "";
-    if (toolsExecuted && toolsExecuted.length > 0) {
-      const pills = toolsExecuted.map((t) => {
-        const statusClass = t.success ? "tool-success" : "tool-failure";
-        return `<span class="tool-pill ${statusClass}">${escapeHtml(t.tool_name)}</span>`;
-      }).join("");
-      toolsHtml = `<div class="tool-pill-group"><span class="tool-pill-label">Tools:</span> ${pills}</div>`;
-    }
+    const toolsHtml = toolPillsHtml(toolsExecuted);
 
     // Piece 14: every assistant message carries a Replay button, hidden
     // by default. refreshReplayButton() shows it only on the message

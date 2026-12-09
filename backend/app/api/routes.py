@@ -4,6 +4,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
 
 from app import __version__
 from app.api.schemas import (
@@ -520,6 +521,39 @@ async def chat_endpoint(
         headers = {"Retry-After": "3600"} if response.error == "rate_limited" else None
         return JSONResponse(status_code=status_code, content=body.model_dump(), headers=headers)
     return body
+
+
+@router.post("/chat/stream", tags=["Agent"])
+async def chat_stream_endpoint(
+    request: ChatRequest,
+    user: UserIdentity = Depends(require_user),
+) -> StreamingResponse:
+    """
+    Stream a chat reply as server-sent events (Piece 17).
+
+    Same agent as POST /api/chat, but the reply arrives incrementally:
+    ``meta`` (fast_path flag), ``text`` chunks, ``tool_call`` /
+    ``tool_result`` pairs for tool turns, then terminal ``done`` — or a
+    terminal ``error`` event when the request fails. Each event is one
+    SSE frame: ``event: <type>\\ndata: <json>\\n\\n``. The non-streaming
+    POST /api/chat is untouched and keeps working exactly as before.
+    """
+    if len(request.message) > settings.MAX_REQUEST_LENGTH:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Message exceeds maximum length of {settings.MAX_REQUEST_LENGTH} characters.",
+        )
+
+    async def _event_stream():
+        async for event in agent_service.chat_stream(request.message, user=user):
+            payload = json.dumps(event["data"])
+            yield f"event: {event['event']}\ndata: {payload}\n\n"
+
+    return StreamingResponse(
+        _event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/tools", response_model=List[ToolInfo], tags=["Tools"])

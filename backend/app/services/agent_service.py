@@ -1,7 +1,8 @@
+import asyncio
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 from google import genai
@@ -11,9 +12,13 @@ from app.core.config import settings
 from app.core.gemini_errors import (
     CHAT_TIME_BUDGET_SECONDS,
     GEMINI_CALL_TIMEOUT_SECONDS,
+    GEMINI_FALLBACK_MIN_REMAINING_SECONDS,
     GEMINI_HTTP_TIMEOUT_SECONDS,
+    GEMINI_RETRY_DELAY_SECONDS,
+    GEMINI_RETRY_MIN_REMAINING_SECONDS,
     classify_gemini_error,
     generate_content_with_retry,
+    is_retryable_gemini_error,
 )
 from app.core.logger import app_logger
 from app.core.store import get_user_store
@@ -188,6 +193,110 @@ def _message_needs_tools(message: str) -> bool:
     if "http://" in text or "https://" in text or "www." in text:
         return True
     return _TOOL_INTENT_RE.search(text) is not None
+
+
+async def _stream_one_call(client, model, contents, config, deadline):
+    """Yield raw chunks from ONE streaming model call.
+
+    Each ``__anext__`` is wrapped in ``asyncio.wait_for`` capped at
+    ``min(GEMINI_CALL_TIMEOUT_SECONDS, remaining budget)``; a timeout
+    raises ``TimeoutError``. The async iterator is always ``aclose()``d
+    on early exit (timeout / error / abandoned iteration) so no half-open
+    stream is left behind. The sync iterator + thread pattern used by the
+    non-streaming path is deliberately NOT used here: the SDK's
+    ``client.aio.models.generate_content_stream`` is a native async
+    generator, so chunks arrive without a thread.
+    """
+    agen = client.aio.models.generate_content_stream(
+        model, contents=contents, config=config
+    )
+    try:
+        while True:
+            remaining = (deadline - time.monotonic()) if deadline is not None else GEMINI_CALL_TIMEOUT_SECONDS
+            if remaining <= 0:
+                raise TimeoutError("Gemini call exceeded the chat time budget")
+            timeout = max(0.5, min(GEMINI_CALL_TIMEOUT_SECONDS, remaining))
+            try:
+                chunk = await asyncio.wait_for(agen.__anext__(), timeout=timeout)
+            except StopAsyncIteration:
+                return
+            except (asyncio.TimeoutError, TimeoutError):
+                raise TimeoutError("Gemini call exceeded its per-call time budget") from None
+            yield chunk
+    finally:
+        try:
+            await agen.aclose()
+        except Exception:
+            pass
+
+
+async def _stream_generate_with_retry(client, *, model, contents, config,
+                                       fallback_model="", deadline=None):
+    """Yield chunks from ``generate_content_stream`` with pre-first-chunk retry.
+
+    Mirrors :func:`generate_content_with_retry` but for the streaming call:
+
+    - If the call fails with a retryable 503/overloaded error BEFORE its
+      first chunk, retry the primary model once after
+      ``GEMINI_RETRY_DELAY_SECONDS`` (only when at least
+      ``GEMINI_RETRY_MIN_REMAINING_SECONDS`` of the budget remain).
+    - If the primary model stays overloaded and a fallback model is
+      configured, try the fallback once before the first chunk (only when
+      at least ``GEMINI_FALLBACK_MIN_REMAINING_SECONDS`` remain).
+    - Once a chunk has flowed, NEVER retry: the caller has already
+      streamed partial text to the user, so the error propagates as-is.
+
+    Raises the last exception when everything fails; callers translate it
+    with :func:`classify_gemini_error`. Raises ``TimeoutError`` without
+    calling the model at all when the budget is already spent.
+    """
+    if deadline is None:
+        deadline = time.monotonic() + CHAT_TIME_BUDGET_SECONDS
+    fallback_model = (fallback_model or "").strip()
+
+    last_exc: Optional[BaseException] = None
+    for attempt in (1, 2):
+        if time.monotonic() > deadline - 1.0:
+            raise TimeoutError("Gemini call exceeded the chat time budget")
+        saw_chunk = False
+        try:
+            async for chunk in _stream_one_call(client, model, contents, config, deadline):
+                saw_chunk = True
+                yield chunk
+            return
+        except Exception as exc:  # noqa: BLE001 — classified by the caller
+            last_exc = exc
+            if saw_chunk or not is_retryable_gemini_error(exc):
+                raise
+            if attempt == 2:
+                break
+            remaining = deadline - time.monotonic()
+            if remaining < GEMINI_RETRY_MIN_REMAINING_SECONDS:
+                app_logger.warning(
+                    "Gemini overloaded but only %.1fs of the chat budget remain; "
+                    "skipping the stream retry so the request fails fast.",
+                    remaining,
+                )
+                break
+            app_logger.warning(
+                "Gemini overloaded (stream attempt %d), retrying once in %.0fs.",
+                attempt,
+                GEMINI_RETRY_DELAY_SECONDS,
+            )
+            await asyncio.sleep(GEMINI_RETRY_DELAY_SECONDS)
+
+    if fallback_model and (deadline - time.monotonic()) >= GEMINI_FALLBACK_MIN_REMAINING_SECONDS:
+        app_logger.info(
+            "Gemini primary model %s stayed overloaded; trying fallback model %s (stream).",
+            model,
+            fallback_model,
+        )
+        async for chunk in _stream_one_call(client, fallback_model, contents, config, deadline):
+            yield chunk
+        return
+
+    assert last_exc is not None  # a loop iteration always ran or raised
+    raise last_exc
 
 
 class AgentService:
@@ -533,6 +642,320 @@ class AgentService:
                 success=False,
                 error=error_code,
             )
+
+
+    async def chat_stream(
+        self,
+        user_message: str,
+        user: Optional[UserIdentity] = None,
+        gemini_api_key: Optional[str] = None,
+    ) -> AsyncIterator[Dict[str, Any]]:
+        """
+        Streaming twin of :meth:`chat`: same prelude, same fast-path /
+        tool-path logic, but the model reply arrives as SSE events instead
+        of one awaited response.
+
+        Yields event dicts ``{"event": "<type>", "data": {...}}``:
+
+        - ``meta`` — first event once the prelude passes:
+          ``{"fast_path": bool}``.
+        - ``text`` — ``{"text": "<chunk>"}``, real model text only.
+        - ``tool_call`` — ``{"tool_name": ..., "arguments": {...}}``.
+        - ``tool_result`` — ``{"tool_name": ..., "success": bool,
+          "error": str | None}``.
+        - ``done`` (terminal success) — ``{"reply": "<full reply>",
+          "tools_executed": [{"tool_name", "success", "error"}],
+          "success": true}``.
+        - ``error`` (terminal failure) — ``{"error": "<code>",
+          "message": "<friendly message>"}``; codes/messages mirror
+          :meth:`chat` and :func:`classify_gemini_error`.
+
+        On error/timeout no usage is recorded and no history is saved
+        (same as :meth:`chat`), except the max-turns case, which mirrors
+        :meth:`chat` exactly — it saves the turn ("Completed maximum tool
+        execution turns.") but records no usage.
+        """
+        _u = resolve_user(user or get_current_user())
+        if not user_message or not user_message.strip():
+            yield {
+                "event": "error",
+                "data": {"error": "Empty input received.", "message": "Message cannot be empty."},
+            }
+            return
+
+        if len(user_message) > settings.MAX_REQUEST_LENGTH:
+            yield {
+                "event": "error",
+                "data": {
+                    "error": "Message length limit exceeded.",
+                    "message": f"Message exceeds maximum allowed length of {settings.MAX_REQUEST_LENGTH} characters.",
+                },
+            }
+            return
+
+        # Same budget rule as chat(): starts at request entry.
+        t0 = time.monotonic()
+        deadline = t0 + CHAT_TIME_BUDGET_SECONDS
+
+        from app.core.byok import load_user_key
+
+        api_key = gemini_api_key or load_user_key(_u)
+        if not api_key:
+            yield {
+                "event": "error",
+                "data": {
+                    "error": "no_user_gemini_key",
+                    "message": (
+                        "You're signed in, but I need your own Gemini key before I can chat. "
+                        "Get a free key from Google AI Studio and add it in Settings → Your Gemini key — "
+                        "it takes about a minute, and the key stays yours."
+                    ),
+                },
+            }
+            return
+
+        # Usage check BEFORE streaming — a failed stream must not consume quota.
+        try:
+            from app.core.usage_limiter import usage_limiter
+
+            usage_limiter.check(_u, kind="gemini")
+        except Exception as e:
+            from fastapi import HTTPException
+
+            if isinstance(e, HTTPException):
+                yield {
+                    "event": "error",
+                    "data": {"error": "rate_limited", "message": str(e.detail)},
+                }
+                return
+            raise
+
+        try:
+            client = self._get_client(api_key)
+        except ValueError as e:
+            yield {
+                "event": "error",
+                "data": {
+                    "error": str(e),
+                    "message": (
+                        "Your Gemini key could not be used. Please check it in Settings — "
+                        "it may have been removed or become unreadable."
+                    ),
+                },
+            }
+            return
+
+        system_instruction = get_system_instruction()
+
+        # FAST-PATH DECISION FIRST — same as chat(): before building tool
+        # declarations and before loading chat history.
+        needs_tools = _message_needs_tools(user_message)
+        yield {"event": "meta", "data": {"fast_path": not needs_tools}}
+
+        executed_tools: List[ToolExecutionRecord] = []
+        full_reply_parts: List[str] = []
+        max_turns = 3  # Same runaway-loop bound as chat()
+        turn = 0
+        t_call = time.monotonic()
+
+        try:
+            # FAST PATH: one streaming call, no tools, no history.
+            if not needs_tools:
+                fast_config = types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    temperature=0.2,
+                )
+                fast_contents = [
+                    types.Content(
+                        role="user",
+                        parts=[types.Part.from_text(text=user_message.strip())],
+                    )
+                ]
+                async for chunk in _stream_generate_with_retry(
+                    client,
+                    model=settings.GEMINI_MODEL,
+                    contents=fast_contents,
+                    config=fast_config,
+                    fallback_model=settings.GEMINI_FALLBACK_MODEL,
+                    deadline=deadline,
+                ):
+                    text = getattr(chunk, "text", None) or ""
+                    if text:
+                        full_reply_parts.append(text)
+                        yield {"event": "text", "data": {"text": text}}
+                reply = "".join(full_reply_parts)
+                self._record_turn_and_usage(_u, user_message, reply)
+                app_logger.info(
+                    "chat stream ok fast_path=true pre_call_ms=%.0f total_ms=%.0f",
+                    (t_call - t0) * 1000, (time.monotonic() - t0) * 1000,
+                )
+                yield {
+                    "event": "done",
+                    "data": {"reply": reply, "tools_executed": [], "success": True},
+                }
+                return
+
+            # TOOL PATH: build tool declarations and load history now —
+            # only messages that need tools pay for them.
+            gemini_tools = [
+                types.Tool(function_declarations=tool_registry.get_gemini_tool_declarations())
+            ]
+            config = types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                tools=gemini_tools,
+                temperature=0.2,
+            )
+
+            contents: List[types.Content] = []
+            try:
+                store = get_user_store()
+                for entry in store.list_chat(_u, limit=10):
+                    role = entry.get("role")
+                    text = (entry.get("content") or "").strip()
+                    if role in ("user", "assistant") and text:
+                        contents.append(
+                            types.Content(
+                                role="user" if role == "user" else "model",
+                                parts=[types.Part.from_text(text=text[:500])],
+                            )
+                        )
+            except Exception as exc:
+                app_logger.warning("Could not load chat history: %s", exc)
+            contents.append(
+                types.Content(
+                    role="user",
+                    parts=[types.Part.from_text(text=user_message.strip())],
+                )
+            )
+
+            while turn < max_turns:
+                turn += 1
+                turn_text_parts: List[str] = []
+                turn_function_calls: List[Any] = []
+
+                async for chunk in _stream_generate_with_retry(
+                    client,
+                    model=settings.GEMINI_MODEL,
+                    contents=contents,
+                    config=config,
+                    fallback_model=settings.GEMINI_FALLBACK_MODEL,
+                    deadline=deadline,
+                ):
+                    text = getattr(chunk, "text", None) or ""
+                    if text:
+                        turn_text_parts.append(text)
+                        full_reply_parts.append(text)
+                        yield {"event": "text", "data": {"text": text}}
+                    function_calls = getattr(chunk, "function_calls", None)
+                    if function_calls:
+                        turn_function_calls.extend(function_calls)
+
+                if not turn_function_calls:
+                    # Model provided the final text response.
+                    reply = "".join(full_reply_parts)
+                    self._record_turn_and_usage(_u, user_message, reply)
+                    app_logger.info(
+                        "chat stream ok fast_path=false pre_call_ms=%.0f total_ms=%.0f",
+                        (t_call - t0) * 1000, (time.monotonic() - t0) * 1000,
+                    )
+                    yield {
+                        "event": "done",
+                        "data": {
+                            "reply": reply,
+                            "tools_executed": [
+                                {
+                                    "tool_name": t.tool_name,
+                                    "success": t.success,
+                                    "error": t.error,
+                                }
+                                for t in executed_tools
+                            ],
+                            "success": True,
+                        },
+                    }
+                    return
+
+                # Append the model's turn to the conversation: rebuild it
+                # from the streamed text + function calls (streaming chunks
+                # carry no single response object to append, unlike chat()).
+                model_parts: List[types.Part] = []
+                turn_text = "".join(turn_text_parts)
+                if turn_text:
+                    model_parts.append(types.Part.from_text(text=turn_text))
+                for fc in turn_function_calls:
+                    model_parts.append(
+                        types.Part.from_function_call(
+                            name=fc.name,
+                            args=dict(fc.args) if fc.args else {},
+                        )
+                    )
+                if model_parts:
+                    contents.append(types.Content(role="model", parts=model_parts))
+
+                # Execute requested tools, one tool_call/tool_result pair
+                # per call, in order.
+                tool_response_parts: List[types.Part] = []
+                for fc in turn_function_calls:
+                    tool_name = fc.name
+                    tool_args = dict(fc.args) if fc.args else {}
+                    yield {
+                        "event": "tool_call",
+                        "data": {"tool_name": tool_name, "arguments": tool_args},
+                    }
+                    result = tool_registry.execute_tool(tool_name, tool_args, user=_u)
+                    executed_tools.append(
+                        ToolExecutionRecord(
+                            tool_name=tool_name,
+                            arguments=tool_args,
+                            success=result.success,
+                            output=result.output,
+                            error=result.error,
+                        )
+                    )
+                    yield {
+                        "event": "tool_result",
+                        "data": {
+                            "tool_name": tool_name,
+                            "success": result.success,
+                            "error": result.error,
+                        },
+                    }
+                    tool_response_parts.append(
+                        types.Part.from_function_response(
+                            name=tool_name,
+                            response={"result": result.to_dict()},
+                        )
+                    )
+                contents.append(types.Content(role="tool", parts=tool_response_parts))
+
+            # Loop limit reached: same failure as chat() — save the turn
+            # (no usage) and report max_turns_reached with chat()'s message.
+            self._record_turn(_u, user_message, "Completed maximum tool execution turns.")
+            app_logger.info(
+                "chat stream max_turns fast_path=false pre_call_ms=%.0f total_ms=%.0f",
+                (t_call - t0) * 1000, (time.monotonic() - t0) * 1000,
+            )
+            yield {
+                "event": "error",
+                "data": {
+                    "error": "max_turns_reached",
+                    "message": "I hit the maximum number of tool turns before finishing — please try again with a simpler request.",
+                },
+            }
+            return
+
+        except Exception as e:
+            # Friendly message for the chat UI; the full technical detail
+            # stays in server logs only — never raw API JSON in chat.
+            error_code, friendly_message = classify_gemini_error(e)
+            app_logger.error(
+                "Gemini streaming API call failed [%s]: %s", error_code, str(e), exc_info=True
+            )
+            yield {
+                "event": "error",
+                "data": {"error": error_code, "message": friendly_message},
+            }
+            return
 
 
 # Global instance

@@ -57,11 +57,11 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v16: Piece 16 wake word — bump on each
-    # shell change so the new shell reaches users instead of the old
-    # cached one).
-    assert "jarvis-mobile-v16" in sw_code
-    assert "jarvis-mobile-v15" not in sw_code
+    # Caches app shell (v17: Piece 17 streaming chat + trace panel —
+    # bump on each shell change so the new shell reaches users
+    # instead of the old cached one).
+    assert "jarvis-mobile-v17" in sw_code
+    assert "jarvis-mobile-v16" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -705,7 +705,7 @@ def test_mobile_companion_presence_phase2_js(client):
     assert "setPresenceError" in js
     assert "clearPresenceError" in js
     assert "Something went wrong" in js
-    abort_branch = js.split('"AbortError"')[1].split("} else if")[0]
+    abort_branch = js.split("async function handleSendCommand")[1].split('"AbortError"')[1].split("} else if")[0]
     assert "setPresenceError" not in abort_branch
 
 
@@ -1311,12 +1311,18 @@ def test_mobile_companion_piece13_pause_spoken_reply(client):
     # Held reply: the reply arrives while paused, is shown as text,
     # and is held for Resume instead of being spoken. Empty /
     # cleaned-to-empty replies have nothing to hold — the pause clears
-    # and the turn completes normally.
+    # and the turn completes normally. (Piece 17: the post-reply block
+    # lives in the shared finishTurn helper, called by
+    # handleSendCommand for both the streaming and the non-streaming
+    # path — same behaviour, one copy.)
     send_fn = js.split("async function handleSendCommand()")[1].split("function setOperationActive(active)")[0]
     assert "clearPausedState();" in send_fn
-    assert 'presencePaused && pauseKind === "held"' in send_fn
-    assert "heldReplyText = data.reply;" in send_fn
-    assert "if (!cleanSpeechText(data.reply))" in send_fn
+    assert "finishTurn(streamResult.data)" in send_fn
+    assert "finishTurn(data)" in send_fn
+    finish_fn = js.split("async function finishTurn(data)")[1].split("async function throwChatHttpError")[0]
+    assert 'presencePaused && pauseKind === "held"' in finish_fn
+    assert "heldReplyText = data.reply;" in finish_fn
+    assert "if (!cleanSpeechText(data.reply))" in finish_fn
     assert "function cleanSpeechText(text)" in js
     # A new send clears the pause AND cancels any spoken reply still
     # in flight — a paused utterance must not sit frozen in the
@@ -1438,10 +1444,19 @@ def test_mobile_companion_piece14_replay_and_speech_progress(client):
     assert "speakResponse(lastReplayableReplyText);" in replay_fn
     assert "data.reply" not in replay_fn
     # The replayable reply is set from the live chat reply only — error
-    # / stop messages never become the replay target.
+    # / stop messages never become the replay target. (Piece 17: the
+    # post-reply block lives in the shared finishTurn helper, called by
+    # handleSendCommand after the reply bubble is up — streaming and
+    # non-streaming alike.)
     send_fn = js.split("async function handleSendCommand()")[1].split("function setOperationActive(active)")[0]
-    assert "markReplayableReply(data.reply);" in send_fn
-    assert send_fn.index("markReplayableReply(data.reply);") > send_fn.index('appendMessage("assistant", data.reply')
+    assert "finishTurn(streamResult.data)" in send_fn
+    assert "finishTurn(data)" in send_fn
+    finish_fn = js.split("async function finishTurn(data)")[1].split("async function throwChatHttpError")[0]
+    assert "markReplayableReply(data.reply);" in finish_fn
+    # The non-streaming path still appends the live reply bubble
+    # (with its tool pills) before finishTurn marks it replayable.
+    non_stream_fn = js.split("async function sendChatNonStreaming(text)")[1].split("async function sendChatStream")[0]
+    assert 'appendMessage("assistant", data.reply, data.tools_executed);' in non_stream_fn
     # Every assistant message carries a hidden Replay button; only the
     # most recent reply's is ever shown.
     assert 'class="replay-btn"' in js
@@ -1658,3 +1673,127 @@ def test_mobile_companion_piece16_wake_word_css(client):
     # The recording banner keeps its own distinct pulsing style.
     assert ".recording-banner" in css
     assert "pulse" in css
+
+
+def test_mobile_companion_piece17_trace_panel_html(client):
+    """Verify the Piece 17 trace panel ("Watch it think") in the Chat
+    view: between the wake-word indicator and the chat stream, with
+    its header, live status, steps list, and honest empty state."""
+    res = client.get("/mobile/")
+    assert res.status_code == 200
+    html = res.text
+
+    assert 'id="trace-panel"' in html
+    assert 'id="trace-toggle-btn"' in html
+    assert 'id="trace-status"' in html
+    assert 'id="trace-steps"' in html
+    assert "Watch it think" in html
+    assert "Nothing running yet — send a message and watch Jarvis think." in html
+    # Placement: after the wake-word indicator, before the chat stream.
+    assert html.index('id="wake-word-indicator"') < html.index('id="trace-panel"') < html.index('id="chat-stream"')
+    # Collapsed by default; expands while a request is in flight.
+    assert "trace-collapsed" in html
+
+
+def test_mobile_companion_piece17_streaming_chat_js(client):
+    """Verify the Piece 17 streaming chat wiring in app.js: the stream
+    is tried first via /api/chat/stream with SSE parsing, the reply
+    bubble fills in as text events arrive, tool events drive the
+    trace, `done` finalises the turn, and a no-event failure falls
+    back once to the plain /api/chat path."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    # Stream first, same body + abort signal as /api/chat.
+    assert '"/api/chat/stream"' in js
+    assert "sendChatStream" in js
+    # SSE parsing: ReadableStream reader + TextDecoder + line buffer
+    # split on blank lines, `event:` / `data:` lines, JSON per event.
+    assert "getReader" in js
+    assert "TextDecoder" in js
+    assert 'startsWith("event:")' in js
+    assert 'startsWith("data:")' in js
+    assert "JSON.parse(raw)" in js
+    # Every event type in the contract is handled.
+    assert '"meta"' in js
+    assert '"text"' in js
+    assert '"tool_call"' in js
+    assert '"tool_result"' in js
+    assert '"done"' in js
+    assert '"error"' in js
+    # The streaming bubble is created before the fetch and filled in
+    # as text arrives; `done` finalises it with the authoritative
+    # reply and the same tool pills as the non-streaming path.
+    assert 'appendMessage("assistant", "")' in js
+    assert "attachToolPills" in js
+    assert "toolPillsHtml" in js
+    # Post-reply behaviour is shared, not duplicated, across paths.
+    assert "finishTurn" in js
+    assert "finishTurn(streamResult.data)" in js
+    # Fallback: exactly once, only when no event arrived yet.
+    assert '"/api/chat"' in js
+    assert "sendChatNonStreaming" in js
+    assert '"fallback"' in js
+    assert "error-shown" in js
+    # A mid-stream death after events arrived keeps the partial text
+    # and shows the timeout message — never a silent retry.
+    assert "That took too long — please try again." in js
+    assert "showStreamTimeout" in js
+    assert "showStreamError" in js
+
+
+def test_mobile_companion_piece17_trace_panel_js(client):
+    """Verify the Piece 17 trace panel wiring in app.js: steps come
+    only from real SSE events (meta first step, tool calls pending
+    until their result, done last), with real durations, auto-expand
+    while thinking, and a header toggle afterwards."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    assert "trace-panel" in js
+    assert "trace-steps" in js
+    assert "traceResetTurn" in js
+    assert "traceFinishTurn" in js
+    assert "traceAddStep" in js
+    assert "traceCompleteStep" in js
+    # First step from `meta` only — fast path vs tool path, never guessed.
+    assert "Direct answer — no tools needed" in js
+    assert "Checking what tools are needed…" in js
+    # tool_call → pending step; tool_result → done/failed + real ms.
+    assert '"Called " + toolName' in js
+    assert "tracePendingToolSteps" in js
+    assert "Done in " in js
+    # Auto-expand while a request is in flight; header toggles after.
+    assert "traceSetExpanded" in js
+    assert "trace-collapsed" in js
+    # No new avatar state: thinking still comes from the existing
+    # operation flag while the stream is open.
+    assert "setOperationActive(true)" in js
+
+
+def test_mobile_companion_piece17_trace_panel_css(client):
+    """Verify the Piece 17 trace panel styles: token-driven, flat,
+    static steps (no animation — reduced-motion safe), with pending
+    amber, done green and failed red status dots."""
+    res = client.get("/mobile/style.css")
+    assert res.status_code == 200
+    css = res.text
+
+    assert ".trace-panel" in css
+    assert ".trace-toggle" in css
+    assert ".trace-status" in css
+    assert ".trace-steps" in css
+    assert ".trace-step" in css
+    assert ".trace-step-dot" in css
+    assert ".trace-empty" in css
+    # Status dots use the design tokens: amber pending, green done,
+    # red failed.
+    assert "var(--warning)" in css.split(".trace-step-dot")[1].split("}")[0]
+    assert "var(--success)" in css.split(".trace-step-done .trace-step-dot")[1].split("}")[0]
+    assert "var(--danger)" in css.split(".trace-step-failed .trace-step-dot")[1].split("}")[0]
+    # Steps appear statically: no animation in any trace rule.
+    trace_rules = [part.split("}")[0] for part in css.split(".trace-")[1:]]
+    assert trace_rules
+    assert all("animation" not in rule for rule in trace_rules)

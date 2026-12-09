@@ -210,6 +210,25 @@
               <span>Listening for “Hey Jarvis”…</span>
             </div>
 
+            <!-- Piece 17: trace panel — "Watch it think". A collapsible
+                 section showing only REAL stream events (meta / tool
+                 calls / tool results / done), never invented steps.
+                 Auto-expands while a request is in flight; the header
+                 button toggles it collapsed/expanded afterwards
+                 (session-only, no persistence). Steps appear statically
+                 — no animation, so reduced-motion is respected. -->
+            <section id="trace-panel" class="trace-panel trace-collapsed" aria-label="Live trace">
+              <button type="button" id="trace-toggle-btn" class="trace-toggle" aria-expanded="false" aria-controls="trace-body">
+                <span>Watch it think</span>
+                <span id="trace-status" class="trace-status">Idle</span>
+                <span class="trace-chevron" aria-hidden="true">▾</span>
+              </button>
+              <div id="trace-body" class="trace-body">
+                <p id="trace-empty" class="trace-empty">Nothing running yet — send a message and watch Jarvis think.</p>
+                <ol id="trace-steps" class="trace-steps"></ol>
+              </div>
+            </section>
+
             <!-- Main Chat & Assistant Response Area -->
             <main id="chat-stream" class="chat-stream" role="log" aria-live="polite">
               <div id="chat-wordmark" class="chat-wordmark" aria-hidden="true">JARVIS</div>
