@@ -164,6 +164,7 @@ from app.core.push_notifications import (
     send_briefing_notification,
     send_push,
     set_briefing_notifications_enabled,
+    sweep_daily_briefings_for_opted_in_users,
     sweep_due_reminders_for_all_subscribed_users,
     today_kolkata_date,
     valid_cron_token,
@@ -929,6 +930,55 @@ async def notifications_scheduled_check_due(request: Request):
             detail="Push notifications are not configured on the server (VAPID keys missing).",
         )
     counts = sweep_due_reminders_for_all_subscribed_users()
+    return {"status": "ok", **counts}
+
+
+# --- Piece 19: Scheduled daily-briefing send (Phase 2) ---
+
+@router.get("/notifications/scheduled-send-briefing", tags=["Notifications"])
+@router.post("/notifications/scheduled-send-briefing", tags=["Notifications"])
+async def notifications_scheduled_send_briefing(request: Request):
+    """Scheduled daily-briefing sweep for every opted-in subscribed user.
+
+    Called by the runtime cron (and Vercel cron as backup) — never by a
+    signed-in user, so there is no ``require_user`` here; the cron token
+    is the only auth. The auth sequence is exactly the same as
+    ``scheduled-check-due``:
+
+    * neither cron secret configured -> 503 (not configured);
+    * missing/invalid ``Authorization: Bearer <token>`` -> 401
+      (Bearer only — a bare token is not accepted);
+    * VAPID unconfigured -> 503;
+    * otherwise run the sweep and return aggregate counts only.
+
+    The sweep shares the manual send's once-per-day guard (Asia/Kolkata
+    day), so a briefing already sent manually today is not re-sent by
+    the sweep, and vice versa. The token and the secrets are never
+    logged, and the response never carries per-user detail or briefing
+    text.
+    """
+    cron_secret = (settings.CRON_SECRET or "").strip()
+    jarvis_cron_secret = (settings.JARVIS_CRON_SECRET or "").strip()
+    if not cron_secret and not jarvis_cron_secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Scheduled checks are not configured.",
+        )
+    auth_header = request.headers.get("authorization") or ""
+    token = None
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header[7:].strip() or None
+    if not token or not valid_cron_token(token):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing scheduled-check token.",
+        )
+    if not vapid_configured():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Push notifications are not configured on the server (VAPID keys missing).",
+        )
+    counts = await sweep_daily_briefings_for_opted_in_users()
     return {"status": "ok", **counts}
 
 

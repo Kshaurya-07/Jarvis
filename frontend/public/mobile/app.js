@@ -1664,7 +1664,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const data = await resp.json();
       if (briefingToggleEl) briefingToggleEl.checked = !!data.briefing_notifications_enabled;
       setBriefingSendStatus(data.briefing_notifications_enabled
-        ? "Briefing notifications are on — at most once a day, when you send one."
+        ? "Briefing notifications are on — every morning at 7:00 AM (India time), at most once a day."
         : "Briefing notifications are off.");
     } catch (err) {
       if (briefingToggleEl) briefingToggleEl.checked = !enabled;

@@ -965,3 +965,261 @@ def test_postgres_list_push_subscribed_namespaces_db_error_returns_empty(monkeyp
 
     monkeypatch.setattr(store, "_fetch", _boom)
     assert store.list_push_subscribed_namespaces() == []
+
+
+# --- Piece 19: scheduled daily-briefing send (Phase 2) ---
+
+def _scheduled_briefing(client, token=None, method="post"):
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    call = client.get if method == "get" else client.post
+    return call("/api/notifications/scheduled-send-briefing", headers=headers)
+
+
+def test_scheduled_briefing_no_token_is_401(client, cloud, vapid, cron_secret):
+    assert _scheduled_briefing(client).status_code == 401
+    assert _scheduled_briefing(client, method="get").status_code == 401
+
+
+def test_scheduled_briefing_wrong_and_bare_token_is_401(
+        client, cloud, vapid, cron_secret):
+    assert _scheduled_briefing(client, "wrong-token").status_code == 401
+    # Bearer only: a bare token with no scheme is not accepted.
+    res = client.post("/api/notifications/scheduled-send-briefing",
+                      headers={"Authorization": cron_secret})
+    assert res.status_code == 401
+
+
+def test_scheduled_briefing_valid_jarvis_secret_returns_counts_only(
+        client, cloud, vapid, cron_secret, monkeypatch):
+    _subscribe(client, USER_A)
+    _enable_briefing(client, USER_A)
+    _create_reminder(client, USER_A, "Call Amma secret-title", "today at 6:00 PM")
+    calls = []
+    monkeypatch.setattr(pn, "send_push", lambda s, p: calls.append(p) or True)
+    res = _scheduled_briefing(client, cron_secret)
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert set(data) == {"status", "users_checked", "users_notified",
+                         "sent", "failed", "pruned"}
+    assert data == {"status": "ok", "users_checked": 1, "users_notified": 1,
+                    "sent": 1, "failed": 0, "pruned": 0}
+    assert len(calls) == 1
+    assert calls[0]["type"] == "briefing"
+    assert "Call Amma secret-title" in calls[0]["body"]
+    # Aggregate-only: no namespace, email, endpoint, reminder title or
+    # briefing text anywhere in the response body.
+    for leaked in (USER_A.namespace, "a@example.com", GOOD_SUB["endpoint"],
+                   "Call Amma secret-title"):
+        assert leaked not in res.text
+
+
+def test_scheduled_briefing_valid_vercel_cron_secret(client, cloud, vapid, monkeypatch):
+    import secrets
+
+    token = secrets.token_urlsafe(32)
+    monkeypatch.setattr(settings, "CRON_SECRET", token)
+    monkeypatch.setattr(settings, "JARVIS_CRON_SECRET", None)
+    res = _scheduled_briefing(client, token)
+    assert res.status_code == 200
+    assert res.json()["status"] == "ok"
+
+
+def test_scheduled_briefing_503_when_no_secret_configured(
+        client, cloud, vapid, monkeypatch):
+    monkeypatch.setattr(settings, "CRON_SECRET", None)
+    monkeypatch.setattr(settings, "JARVIS_CRON_SECRET", None)
+    # Config check comes first: 503 even with no token, and even with
+    # a token-shaped header.
+    assert _scheduled_briefing(client).status_code == 503
+    assert _scheduled_briefing(client, "some-token").status_code == 503
+
+
+def test_scheduled_briefing_503_when_vapid_unset(client, cloud, cron_secret):
+    res = _scheduled_briefing(client, cron_secret)
+    assert res.status_code == 503
+
+
+def test_scheduled_briefing_toggle_off_user_skipped(
+        client, cloud, vapid, cron_secret, monkeypatch):
+    _subscribe(client, USER_A)
+    _create_reminder(client, USER_A, "Call Amma", "today at 6:00 PM")
+    calls = []
+    monkeypatch.setattr(pn, "send_push", lambda s, p: calls.append(p) or True)
+    res = _scheduled_briefing(client, cron_secret)
+    assert res.status_code == 200, res.text
+    # The toggle-OFF user is still counted as checked, but not notified.
+    assert res.json() == {"status": "ok", "users_checked": 1,
+                          "users_notified": 0, "sent": 0,
+                          "failed": 0, "pruned": 0}
+    assert calls == []
+    assert pn.last_briefing_sent_date(USER_A) is None
+
+
+def test_scheduled_briefing_sends_once_per_day(
+        client, cloud, vapid, cron_secret, monkeypatch):
+    _subscribe(client, USER_A)
+    _enable_briefing(client, USER_A)
+    _create_reminder(client, USER_A, "Call Amma", "today at 6:00 PM")
+    calls = []
+    monkeypatch.setattr(pn, "send_push", lambda s, p: calls.append(p) or True)
+    res = _scheduled_briefing(client, cron_secret)
+    assert res.status_code == 200
+    assert res.json()["users_notified"] == 1
+    assert res.json()["sent"] == 1
+    assert len(calls) == 1
+    # A second scheduled call the same day sends nothing (already_sent).
+    res2 = _scheduled_briefing(client, cron_secret, method="get")
+    assert res2.status_code == 200
+    assert res2.json() == {"status": "ok", "users_checked": 1,
+                           "users_notified": 0, "sent": 0,
+                           "failed": 0, "pruned": 0}
+    assert len(calls) == 1
+
+
+def test_scheduled_briefing_after_manual_send_sends_nothing(
+        client, cloud, vapid, cron_secret, monkeypatch):
+    _subscribe(client, USER_A)
+    _enable_briefing(client, USER_A)
+    _create_reminder(client, USER_A, "Call Amma", "today at 6:00 PM")
+    calls = []
+    monkeypatch.setattr(pn, "send_push", lambda s, p: calls.append(p) or True)
+    manual = client.post("/api/notifications/send-briefing",
+                         headers=_auth_headers(USER_A))
+    assert manual.status_code == 200
+    assert manual.json()["status"] == "sent"
+    assert len(calls) == 1
+    # The once-per-day guard is shared: the scheduled sweep sends
+    # nothing after the manual send.
+    res = _scheduled_briefing(client, cron_secret)
+    assert res.status_code == 200
+    assert res.json()["users_notified"] == 0
+    assert res.json()["sent"] == 0
+    assert len(calls) == 1
+
+
+def test_scheduled_briefing_then_manual_send_is_already_sent(
+        client, cloud, vapid, cron_secret, monkeypatch):
+    _subscribe(client, USER_A)
+    _enable_briefing(client, USER_A)
+    _create_reminder(client, USER_A, "Call Amma", "today at 6:00 PM")
+    calls = []
+    monkeypatch.setattr(pn, "send_push", lambda s, p: calls.append(p) or True)
+    res = _scheduled_briefing(client, cron_secret)
+    assert res.status_code == 200
+    assert res.json()["users_notified"] == 1
+    assert len(calls) == 1
+    # The manual send afterwards is refused by the same guard.
+    manual = client.post("/api/notifications/send-briefing",
+                         headers=_auth_headers(USER_A))
+    assert manual.status_code == 200
+    assert manual.json()["status"] == "already_sent"
+    assert len(calls) == 1
+
+
+def test_scheduled_briefing_empty_sends_nothing_and_day_not_marked(
+        client, cloud, vapid, cron_secret, monkeypatch):
+    _subscribe(client, USER_A)
+    _enable_briefing(client, USER_A)
+    calls = []
+    monkeypatch.setattr(pn, "send_push", lambda s, p: calls.append(p) or True)
+    res = _scheduled_briefing(client, cron_secret)
+    assert res.status_code == 200
+    assert res.json() == {"status": "ok", "users_checked": 1,
+                          "users_notified": 0, "sent": 0,
+                          "failed": 0, "pruned": 0}
+    assert calls == []
+    assert pn.last_briefing_sent_date(USER_A) is None  # day not marked
+    # A later manual send after adding a reminder still works.
+    _create_reminder(client, USER_A, "Call Amma", "today at 6:00 PM")
+    manual = client.post("/api/notifications/send-briefing",
+                         headers=_auth_headers(USER_A))
+    assert manual.status_code == 200
+    assert manual.json()["status"] == "sent"
+    assert len(calls) == 1
+
+
+def test_scheduled_briefing_generation_failure_sends_nothing(
+        client, cloud, vapid, cron_secret, monkeypatch):
+    import app.tools.briefing_tools as briefing_tools
+    from app.tools.base import ToolResult
+    _subscribe(client, USER_A)
+    _enable_briefing(client, USER_A)
+    _create_reminder(client, USER_A, "Call Amma", "today at 6:00 PM")
+    calls = []
+    monkeypatch.setattr(pn, "send_push", lambda s, p: calls.append(p) or True)
+
+    async def failing_briefing(**kwargs):
+        return ToolResult(success=False, error="briefing boom")
+
+    # The helper imports build_daily_briefing lazily at call time, so
+    # patching the source module takes effect for the scheduled path.
+    monkeypatch.setattr(briefing_tools, "build_daily_briefing", failing_briefing)
+    res = _scheduled_briefing(client, cron_secret)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["users_checked"] == 1
+    assert data["users_notified"] == 0
+    assert data["sent"] == 0
+    assert data["failed"] == 1
+    assert calls == []
+    assert pn.last_briefing_sent_date(USER_A) is None  # day not marked
+
+
+def test_scheduled_briefing_all_failed_does_not_mark_day(
+        client, cloud, vapid, cron_secret, monkeypatch):
+    _subscribe(client, USER_A)
+    _enable_briefing(client, USER_A)
+    _create_reminder(client, USER_A, "Call Amma", "today at 6:00 PM")
+    monkeypatch.setattr(pn, "send_push", lambda s, p: False)
+    res = _scheduled_briefing(client, cron_secret)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["users_checked"] == 1
+    assert data["users_notified"] == 0
+    assert data["sent"] == 0
+    assert data["failed"] == 1
+    assert pn.last_briefing_sent_date(USER_A) is None  # retry stays possible
+
+
+def test_scheduled_briefing_per_user_failure_counts_and_continues(
+        client, cloud, vapid, cron_secret, monkeypatch):
+    _subscribe(client, USER_A)
+    _subscribe(client, USER_B)
+    _enable_briefing(client, USER_A)
+    _enable_briefing(client, USER_B)
+    _create_reminder(client, USER_A, "Call Amma", "today at 6:00 PM")
+    _create_reminder(client, USER_B, "Buy milk", "today at 6:00 PM")
+    calls = []
+    monkeypatch.setattr(pn, "send_push", lambda s, p: calls.append(p) or True)
+    original_helper = pn.send_scheduled_briefing_for_user
+
+    async def flaky_helper(user):
+        if user.namespace == USER_A.namespace:
+            raise RuntimeError("boom for one user")
+        return await original_helper(user)
+
+    monkeypatch.setattr(pn, "send_scheduled_briefing_for_user", flaky_helper)
+    res = _scheduled_briefing(client, cron_secret)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["users_checked"] == 2
+    assert data["users_notified"] == 1  # B still notified
+    assert data["sent"] == 1
+    assert data["failed"] == 1  # A's failure counted, sweep continued
+    assert len(calls) == 1
+
+
+def test_scheduled_briefing_skips_unsubscribed_users(
+        client, cloud, vapid, cron_secret, monkeypatch):
+    # Toggle ON and content, but no push subscription: never enumerated
+    # and never counted as checked.
+    _enable_briefing(client, USER_B)
+    _create_reminder(client, USER_B, "Call Amma", "today at 6:00 PM")
+    calls = []
+    monkeypatch.setattr(pn, "send_push", lambda s, p: calls.append(p) or True)
+    res = _scheduled_briefing(client, cron_secret)
+    assert res.status_code == 200
+    assert res.json() == {"status": "ok", "users_checked": 0,
+                          "users_notified": 0, "sent": 0,
+                          "failed": 0, "pruned": 0}
+    assert calls == []

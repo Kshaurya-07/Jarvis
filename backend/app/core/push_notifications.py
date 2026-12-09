@@ -663,6 +663,120 @@ def sweep_due_reminders_for_all_subscribed_users() -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Piece 19: scheduled daily-briefing notifications (Phase 2)
+# ---------------------------------------------------------------------------
+
+async def send_scheduled_briefing_for_user(user) -> Dict[str, Any]:
+    """Generate and send the daily briefing for one user, scheduled path.
+
+    Mirrors the manual ``POST /api/notifications/send-briefing`` route
+    logic for a given user identity (a ``NamespaceIdentity`` in the
+    sweep), with one difference: it never raises and never answers with
+    an HTTP error — every outcome is a status dict the sweep can count:
+
+    * ``disabled`` — briefing toggle OFF; skipped, nothing sent or marked.
+    * ``already_sent`` — a briefing was already sent today (Kolkata).
+    * ``no_subscriptions`` — toggle ON but no push subscription.
+    * ``empty`` — the briefing has no reminders or notes; the day is
+      NOT marked, so a later send (once content exists) still works.
+    * ``failed`` — generation failed, or every subscription failed;
+      the day is NOT marked. ``failed`` is 1 for a generation failure
+      (no delivery was attempted) and the delivery failure count
+      otherwise, so the sweep's aggregate ``failed`` counts failed
+      users/deliveries, never briefing text.
+    * ``sent`` — pushed to at least one subscription; the day is
+      marked, with the delivery counts (``sent`` / ``failed`` /
+      ``pruned``).
+
+    A per-user problem never raises: an unexpected exception is caught
+    and reported as ``failed`` (``failed`` = 1). No user data — no
+    namespace, email, endpoint, title, or briefing text — is ever
+    returned or logged here.
+    """
+    try:
+        if not briefing_notifications_enabled(user):
+            return {"status": "disabled", "sent": 0, "failed": 0, "pruned": 0}
+        today = today_kolkata_date()
+        if last_briefing_sent_date(user) == today:
+            return {"status": "already_sent", "sent": 0, "failed": 0, "pruned": 0}
+        subs = list_subscriptions(user)
+        if not subs:
+            return {"status": "no_subscriptions", "sent": 0, "failed": 0, "pruned": 0}
+        # Lazy import: briefing_tools pulls in the reminders/search tool
+        # modules, and store.py imports this module lazily for due-time
+        # parsing — a top-level import here would risk a cycle. The
+        # import is resolved at call time, so tests may monkeypatch
+        # ``app.tools.briefing_tools.build_daily_briefing``.
+        from app.tools.briefing_tools import build_daily_briefing
+
+        result = await build_daily_briefing(user=user)
+        if not result.success:
+            logger.warning("Scheduled briefing generation failed for one user.")
+            return {"status": "failed", "sent": 0, "failed": 1, "pruned": 0}
+        body = format_briefing_push_body(result.output)
+        if body is None:
+            return {"status": "empty", "sent": 0, "failed": 0, "pruned": 0}
+        delivery = send_briefing_notification(user, body)
+        if delivery["sent"] <= 0:
+            return {"status": "failed", **delivery}
+        mark_briefing_sent(user, today)
+        return {"status": "sent", **delivery}
+    except Exception:
+        # Never log the user identity or any user data.
+        logger.warning("Scheduled briefing failed for one user.", exc_info=True)
+        return {"status": "failed", "sent": 0, "failed": 1, "pruned": 0}
+
+
+async def sweep_daily_briefings_for_opted_in_users() -> Dict[str, Any]:
+    """Send the daily briefing to every opted-in push-subscribed user.
+
+    Enumerates subscribed namespaces from the store and runs
+    :func:`send_scheduled_briefing_for_user` for each — same
+    once-per-day guard (Kolkata day), same delivery and pruning as the
+    manual send, so a briefing sent by the scheduled sweep is never
+    re-sent by the manual endpoint (and vice versa). Aggregates ONLY
+    counts: no namespaces, emails, endpoints, titles, or briefing
+    text in the result. A per-user exception counts as failed and
+    never aborts the sweep.
+
+    Namespaces come from push subscriptions, so a user with the toggle
+    ON but no subscription is correctly never enumerated (and never
+    counted as checked) — no separate enumeration is needed.
+    """
+    counts = {
+        "users_checked": 0,
+        "users_notified": 0,
+        "sent": 0,
+        "failed": 0,
+        "pruned": 0,
+    }
+    try:
+        namespaces = _get_store().list_push_subscribed_namespaces()
+    except Exception:
+        logger.warning("Scheduled briefing sweep could not list subscribed users.")
+        return counts
+    from app.core.user_context import NamespaceIdentity
+
+    for namespace in namespaces or []:
+        counts["users_checked"] += 1
+        try:
+            result = await send_scheduled_briefing_for_user(
+                NamespaceIdentity(namespace=str(namespace))
+            )
+        except Exception:
+            # Never log the namespace or any user data.
+            logger.warning("Scheduled briefing failed for one user.", exc_info=True)
+            counts["failed"] += 1
+            continue
+        counts["sent"] += int(result.get("sent") or 0)
+        counts["failed"] += int(result.get("failed") or 0)
+        counts["pruned"] += int(result.get("pruned") or 0)
+        if result.get("status") == "sent":
+            counts["users_notified"] += 1
+    return counts
+
+
+# ---------------------------------------------------------------------------
 # Throttle (test / check-due endpoints)
 # ---------------------------------------------------------------------------
 

@@ -57,11 +57,11 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v18: Piece 18 scheduled background due checks —
-    # bump on each shell change so the new shell reaches users
-    # instead of the old cached one).
-    assert "jarvis-mobile-v18" in sw_code
-    assert "jarvis-mobile-v17" not in sw_code
+    # Caches app shell (v19: Piece 19 scheduled daily briefing — bump on
+    # each shell change so the new shell reaches users instead of the
+    # old cached one).
+    assert "jarvis-mobile-v19" in sw_code
+    assert "jarvis-mobile-v18" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -158,9 +158,14 @@ def test_mobile_notifications_settings_section(client):
     # Piece 18: honest subtext — a scheduled check runs even while closed.
     assert "A scheduled check runs every 20 minutes" in html
     assert "even when Jarvis is closed" in html
-    # Piece 15: briefing notifications are off by default, manual send only.
+    # Piece 19: briefing notifications are off by default, sent on a
+    # fixed morning schedule (7:00 AM India time), manual send still
+    # available. The old "no schedule yet" copy is gone.
     assert "Off by default" in html
     assert "Send today's briefing" in html
+    assert "every morning at 7:00 AM (India time)" in html
+    assert "You can also send today's briefing now" in html
+    assert "There is no automatic schedule yet" not in html
 
 
 def test_mobile_notifications_js(client):
@@ -192,6 +197,11 @@ def test_mobile_notifications_js(client):
         "/api/notifications/send-briefing",
     ):
         assert endpoint in js
+
+    # Piece 19: the toggle-on status line states the fixed morning
+    # schedule — the old manual-only wording is gone.
+    assert "every morning at 7:00 AM (India time)" in js
+    assert "when you send one" not in js
 
 
 def test_mobile_network_option_b_guard(client):
