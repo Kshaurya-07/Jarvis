@@ -11,19 +11,22 @@ There is no shared server API key: every user brings their own Gemini key (free 
 ## Features
 
 - **Chat that remembers the thread** — Jarvis keeps your conversation history, so it can follow up and answer in context.
-- **26 tools** — files and notes, reminders, user-approved memory, web search, daily briefing, and browser help on domains you approve.
-- **Companion app** — the app at `/mobile/` (also `/companion/`): chat, voice input with spoken replies and an editable transcript, stop control, a 3-step setup wizard, synced chat history, and an installable app.
+- **Streaming replies, with "Watch it think"** — replies appear as they are written, with a live trace of what Jarvis is doing while it works.
+- **35 tools** — files and notes, reminders, user-approved memory, web search, daily briefing, browser help on domains you approve, and read-only Google apps (Gmail, Calendar, Drive, Docs, Sheets, Slides, Contacts, Tasks, Forms).
+- **Wake word "Hey Jarvis"** — opt-in voice wake-up in the Companion. It listens only while the tab is open and only when you turn it on in Settings.
+- **Companion app** — the app at `/mobile/` (also `/companion/`): chat, voice input with spoken replies you can pause, replay, and follow with live progress, an editable transcript, stop control, a 3-step setup wizard, synced chat history, an installable app, and a virtual-human avatar that shows what Jarvis is doing right now.
+- **Devices that work together** — link your phone, tablet, and laptop with a one-time 6-digit code, then send a command from one device and have it run on another. Tablets can send commands too, and a paired laptop can be controlled from the Companion — volume, brightness, and Wi-Fi status.
+- **Push notifications (opt-in)** — due reminders reach you even when the app is closed, and a daily briefing arrives every morning at 7:00 AM India time. Both are off until you turn them on in Settings.
+- **Chrome extension** — "Jarvis Companion" reads the page you choose and summarises it, now through the cloud app. Connect it with a token from Settings → Browser extension.
 - **Landing page** — a black-hole themed homepage at `/` with live backend status.
 - **Confirmations first** — anything that changes your data asks for your approval before it happens, and every action is logged for you to review.
-- **Chrome extension** — reads the page you choose and summarises it. It works with a local setup only; it does not use the cloud backend yet.
 - **Safety by design** — Jarvis never submits forms, quizzes, exams, or purchases, and never asks you to share passwords or API keys in chat.
 
 ## What's available now — and what's next
 
-- **Available now, in the cloud app** — chat with history, voice input with spoken replies, files and notes, reminders, memory, web search, daily briefing, and browser help on domains you approve.
-- **Available in a local setup** — phone → laptop commands with a one-time pairing code, read-only Gmail & Calendar summaries, and Windows-only tools (app launch, screenshots, system status).
+- **Available now, in the cloud app** — chat with history, streaming replies, voice input with spoken replies, files and notes, reminders, memory, web search, daily briefing, browser help on domains you approve, read-only Google apps, push notifications, and the Chrome extension.
+- **Available with a paired laptop** — phone → laptop commands, laptop → phone actions, and device controls (volume, brightness, Wi-Fi status).
 - **In development** — choosing between several paired devices (one laptop can be paired at a time today).
-- **Planned** — laptop → phone actions, a tablet command flow, and Wi-Fi, volume & brightness controls. Planned means a direction, not a promise.
 
 ## How to start
 
@@ -42,15 +45,17 @@ There is no shared server API key: every user brings their own Gemini key (free 
 - Sign-in is required for everything except the public health check and the sign-in flow itself — without it, nothing loads.
 - You only ever see your own data. Your chats, notes, memories, and reminders belong to your Google account alone.
 - Your Gemini key is encrypted, never shown again, and never shared with anyone.
-- No telemetry and no background sync. Chat text is sent to Gemini only when you ask, using your own key.
+- No telemetry. Push notifications are opt-in: due reminders and the daily briefing are sent only if you turn them on in Settings, and only about your own reminders and notes.
+- Chat text is sent to Gemini only when you ask, using your own key.
 - Jarvis never asks for your passwords, API keys, or card details in chat — and never submits anything in your name.
 
 ## Things to know
 
-- **Gmail and Calendar are not available in the cloud app.** They work only in a local setup.
-- **Windows-only features** (like opening apps on your laptop) do not work in the cloud app.
+- **Google apps in the cloud app** — Gmail, Calendar, Drive, Docs, Sheets, Slides, Contacts, Tasks, and Forms are available read-only from Settings → Connectors. If you connected Google before, reconnect once to grant the new read-only access.
+- **Windows-only features** (like opening apps on your laptop) do not work in the cloud app — they need the paired laptop.
 - **Browser help** works only on domains you approve, and never submits forms or completes checkouts.
-- **No push notifications.** Reminders are stored and shown when you open the app.
+- **Wake word works while the tab is open** — "Hey Jarvis" listens in the Companion tab (Chrome) and only when you turn it on in Settings. It is not an always-on background listener.
+- **Notifications need opt-in** — turn on reminders and the daily briefing in Settings → Notifications; otherwise nothing is pushed.
 
 ## If something goes wrong
 
