@@ -2161,6 +2161,82 @@ textarea.settings-input {
   margin-top: 2px;
 }
 
+/* --- Piece 24: Capabilities view --- */
+/* One card per tool, grouped by category. Flat cards on black, design
+   tokens only, static — no motion effects, so reduced-motion needs
+   nothing special. The example prompt is a text button, not a pill. */
+.capabilities-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 720px;
+}
+
+.capabilities-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.capabilities-group-title {
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+  margin: 0;
+}
+
+.capability-card {
+  padding: 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.capability-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.capability-name {
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.capability-requires {
+  flex-shrink: 0;
+}
+
+.capability-desc {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  margin: 0;
+}
+
+.capability-example {
+  align-self: flex-start;
+  padding: 0;
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-family: var(--font-sans);
+  font-size: 0.8rem;
+  color: var(--accent);
+  text-align: left;
+}
+
+.capability-example:hover {
+  text-decoration: underline;
+}
+
 /* --- Settings view --- */
 .settings-section {
   margin-bottom: 20px;

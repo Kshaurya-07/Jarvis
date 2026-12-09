@@ -37,7 +37,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const drawerBackdrop = document.getElementById("drawer-backdrop");
   const sidebarItems = document.querySelectorAll(".sidebar-item");
   const views = document.querySelectorAll(".view");
-  const VIEWS = ["chat", "ideas", "library", "connectors", "activity", "devices", "status", "settings"];
+  const VIEWS = ["chat", "ideas", "library", "connectors", "activity", "devices", "status", "capabilities", "settings"];
   let currentView = "chat";
 
   // Activity view
@@ -3378,6 +3378,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (name === "devices") { loadDevices(); startDevicesAutoRefresh(); }
     else stopDevicesAutoRefresh();
     if (name === "status") loadStatus();
+    if (name === "capabilities") loadCapabilities();
     if (name === "settings") { loadDataBackups(); loadDevicesSummary(); if (meState.authenticated) { loadNotificationsStatus(); loadExtensionTokens(); } }
     if (name === "chat") chatStream.scrollTop = chatStream.scrollHeight;
   }
@@ -4362,6 +4363,201 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   if (statusRefreshBtn) statusRefreshBtn.addEventListener("click", loadStatus);
+
+  // --- Piece 24: Capabilities view ---
+  // Every tool Jarvis can actually use, from GET /api/tools, fetched
+  // when the view is shown (and on Refresh). The endpoint is the only
+  // source of the list: tool names, descriptions, categories and
+  // `requires` values all come from the server — nothing is hardcoded
+  // here except the example prompts below (UI copy, keyed by tool
+  // name). A tool with no entry in CAPABILITY_EXAMPLES shows its
+  // description with no example rather than an invented one. Tools
+  // marked "Coming soon" in the Connectors catalogue are never added
+  // in the frontend — the endpoint simply does not return them.
+  // Response shape: an array of {name, description, category,
+  // requires} entries, or {tools: [...]} — both are accepted.
+  // `requires` is "none" for tools that need nothing; anything else
+  // gets an honest "Needs: …" chip (known values mapped to plain
+  // words, unknown values shown as-is, never hidden).
+  const capabilitiesSummaryEl = document.getElementById("capabilities-summary");
+  const capabilitiesListEl = document.getElementById("capabilities-list");
+  const capabilitiesRefreshBtn = document.getElementById("capabilities-refresh-btn");
+  const capabilitiesSearchInput = document.getElementById("capabilities-search-input");
+  const CAPABILITIES_SIGNIN = "Sign in to see what Jarvis can do.";
+  const CAPABILITIES_UNAVAILABLE = "Capabilities are not available right now.";
+  const CAPABILITY_REQUIRES_LABEL = {
+    "google": "Needs: Google connection",
+    "device": "Needs: paired device",
+    "extension": "Needs: browser extension",
+    "laptop": "Needs: laptop (local only)",
+  };
+  // One example prompt per tool, written from the tool's real
+  // description in backend/app/tools/registry.py — something the tool
+  // can actually do. Keys are the registry tool names; the list itself
+  // is never built from this lookup.
+  const CAPABILITY_EXAMPLES = {
+    "list_files": "What files are in my workspace?",
+    "read_text_file": "Read my notes/todo.md file.",
+    "create_note": "Save a note titled Shopping list with milk, eggs and bread.",
+    "search_notes": "Search my notes for dentist.",
+    "open_application": "Open Notepad on my laptop.",
+    "get_battery_status": "What is my laptop's battery level?",
+    "get_storage_status": "How much free space is on my C: drive?",
+    "get_memory_status": "How much RAM is my laptop using?",
+    "capture_screenshot": "Take a screenshot of my laptop screen.",
+    "analyze_screenshot": "What is shown in my latest screenshot?",
+    "create_reminder": "Remind me to call Kunal at 6 pm",
+    "list_reminders": "List my upcoming reminders.",
+    "complete_reminder": "Mark my dentist reminder as done.",
+    "delete_reminder": "Delete my old gym reminder.",
+    "remember_item": "Remember that my favourite language is Hindi.",
+    "forget_item": "Forget what you remember about my favourite language.",
+    "list_memories": "What do you remember about me?",
+    "web_search": "Search the web for the latest AI news.",
+    "get_daily_briefing": "Give me my daily briefing.",
+    "list_gmail_messages": "Show my recent unread emails.",
+    "summarize_gmail_messages": "Summarise my 3 most recent emails.",
+    "list_calendar_events": "What is on my calendar this week?",
+    "summarize_calendar_events": "Summarise my schedule for this week.",
+    "list_drive_files": "Show my recently changed Drive files.",
+    "read_google_doc": "Read my Google Doc about the project plan.",
+    "read_google_sheet": "Read the first rows of my budget spreadsheet.",
+    "read_google_slides": "Read my presentation slides.",
+    "list_google_contacts": "Who is in my Google contacts?",
+    "list_google_tasks": "List my Google Tasks.",
+    "list_google_forms": "List my Google Forms.",
+    "get_device_live_status": "What is the live status of my laptop?",
+    "send_device_command": "Ping my laptop.",
+    "browser_navigate": "Open wikipedia.org in my browser.",
+    "browser_read_page": "Read the Wikipedia page about black holes.",
+    "browser_fill_field": "Type black holes into the Wikipedia search box.",
+  };
+  // The last tools fetched from the server; the search box filters
+  // this in memory, it never re-fetches.
+  let capabilitiesTools = [];
+
+  function capabilityRequiresLabel(requires) {
+    if (!requires || requires === "none") return null;
+    if (CAPABILITY_REQUIRES_LABEL[requires]) return CAPABILITY_REQUIRES_LABEL[requires];
+    return "Needs: " + requires;
+  }
+
+  function capabilityMatches(tool, query) {
+    if (!query) return true;
+    const haystack = ((tool.name || "") + " " + (tool.description || "") + " " + (tool.category || "")).toLowerCase();
+    return query.toLowerCase().split(/\s+/).every((word) => word && haystack.includes(word));
+  }
+
+  function renderCapabilities(tools) {
+    if (!capabilitiesListEl) return;
+    capabilitiesListEl.innerHTML = "";
+    // Group by category, keeping the server's order: categories in
+    // first-seen order, tools in the order the server returned them.
+    const groups = [];
+    const byCategory = {};
+    tools.forEach((tool) => {
+      const category = (tool.category && String(tool.category).trim()) || "Other";
+      if (!byCategory[category]) {
+        byCategory[category] = [];
+        groups.push(category);
+      }
+      byCategory[category].push(tool);
+    });
+    groups.forEach((category) => {
+      const groupEl = document.createElement("div");
+      groupEl.className = "capabilities-group";
+      const heading = document.createElement("h3");
+      heading.className = "capabilities-group-title";
+      heading.textContent = category;
+      groupEl.appendChild(heading);
+      byCategory[category].forEach((tool) => {
+        const card = document.createElement("div");
+        card.className = "capability-card";
+        const name = tool.name || "Unnamed tool";
+        let html = '<div class="capability-card-head"><span class="capability-name">'
+          + escapeHtml(name) + "</span>";
+        const requiresLabel = capabilityRequiresLabel(tool.requires);
+        if (requiresLabel) {
+          html += '<span class="badge badge-grey capability-requires">'
+            + escapeHtml(requiresLabel) + "</span>";
+        }
+        html += "</div>";
+        if (tool.description) {
+          html += '<p class="capability-desc">' + escapeHtml(tool.description) + "</p>";
+        }
+        const example = CAPABILITY_EXAMPLES[name];
+        if (example) {
+          html += '<button type="button" class="capability-example">Try it: &ldquo;'
+            + escapeHtml(example) + "&rdquo;</button>";
+        }
+        card.innerHTML = html;
+        const exampleBtn = card.querySelector(".capability-example");
+        if (exampleBtn) {
+          // Tapping an example fills it into the chat input (#command-input)
+          // and switches to Chat — it does not send; the user taps Send.
+          exampleBtn.addEventListener("click", () => {
+            showView("chat");
+            if (commandInput) {
+              commandInput.value = example;
+              commandInput.style.height = "auto";
+              commandInput.focus();
+            }
+          });
+        }
+        groupEl.appendChild(card);
+      });
+      capabilitiesListEl.appendChild(groupEl);
+    });
+  }
+
+  function applyCapabilitiesFilter() {
+    const query = (capabilitiesSearchInput ? capabilitiesSearchInput.value : "").trim();
+    const filtered = capabilitiesTools.filter((t) => capabilityMatches(t, query));
+    renderCapabilities(filtered);
+    if (capabilitiesSummaryEl) {
+      if (filtered.length === 0 && capabilitiesTools.length > 0) {
+        capabilitiesSummaryEl.textContent = 'No tools match "' + query + '".';
+      } else if (query) {
+        capabilitiesSummaryEl.textContent = filtered.length + (filtered.length === 1 ? " tool" : " tools") + " match.";
+      } else {
+        capabilitiesSummaryEl.textContent = capabilitiesTools.length + (capabilitiesTools.length === 1 ? " tool" : " tools") + " — grouped by what they do.";
+      }
+    }
+  }
+
+  async function loadCapabilities() {
+    if (!capabilitiesListEl) return;
+    if (!meState.authenticated) {
+      capabilitiesTools = [];
+      if (capabilitiesSummaryEl) capabilitiesSummaryEl.textContent = CAPABILITIES_SIGNIN;
+      capabilitiesListEl.innerHTML = '<div class="empty-state">' + escapeHtml(CAPABILITIES_SIGNIN) + " Nothing is listed while you're signed out.</div>";
+      return;
+    }
+    if (capabilitiesSummaryEl) capabilitiesSummaryEl.textContent = "Loading capabilities…";
+    capabilitiesListEl.innerHTML = "";
+    try {
+      const resp = await apiFetch("/api/tools", { cache: "no-store" });
+      if (resp.status === 401) {
+        capabilitiesTools = [];
+        if (capabilitiesSummaryEl) capabilitiesSummaryEl.textContent = CAPABILITIES_SIGNIN;
+        capabilitiesListEl.innerHTML = '<div class="empty-state">' + escapeHtml(CAPABILITIES_SIGNIN) + "</div>";
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const data = await resp.json();
+      const tools = Array.isArray(data) ? data : (data && Array.isArray(data.tools) ? data.tools : null);
+      if (!tools) throw new Error("Unexpected /api/tools response");
+      capabilitiesTools = tools;
+      applyCapabilitiesFilter();
+    } catch (_) {
+      capabilitiesTools = [];
+      if (capabilitiesSummaryEl) capabilitiesSummaryEl.textContent = CAPABILITIES_UNAVAILABLE;
+      capabilitiesListEl.innerHTML = '<div class="empty-state">' + escapeHtml(CAPABILITIES_UNAVAILABLE) + " Please try again.</div>";
+    }
+  }
+
+  if (capabilitiesRefreshBtn) capabilitiesRefreshBtn.addEventListener("click", loadCapabilities);
+  if (capabilitiesSearchInput) capabilitiesSearchInput.addEventListener("input", applyCapabilitiesFilter);
 
   // --- Devices view: paired machines + command relay (Universal Phase 1) ---
   // Backend endpoints in backend/app/api/routes.py: POST /api/devices/

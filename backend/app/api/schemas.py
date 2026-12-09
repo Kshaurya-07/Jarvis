@@ -47,10 +47,17 @@ class HealthResponse(BaseModel):
 
 
 class ToolInfo(BaseModel):
-    """Information about an active tool."""
+    """Information about an active tool.
+
+    Piece 24: ``category`` and ``requires`` are derived from the live
+    registry (see ``app.tools.capabilities``) — the group the tool
+    belongs to, and what it needs before it can run.
+    """
     name: str
     description: str
     parameters: Dict[str, Any]
+    category: str
+    requires: str
 
 
 class ConfirmationRequest(BaseModel):

@@ -82,6 +82,12 @@
             </button>
           </li>
           <li>
+            <button class="sidebar-item" data-view="capabilities" id="nav-capabilities">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.4 4.9 5.4.8-3.9 3.8.9 5.4-4.8-2.5-4.8 2.5.9-5.4L4.2 7.7l5.4-.8L12 2z"/></svg>
+              <span>Capabilities</span>
+            </button>
+          </li>
+          <li>
             <button class="sidebar-item" data-view="settings" id="nav-settings">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
               <span>Settings</span>
@@ -534,11 +540,39 @@
             </div>
           </section>
 
+          <!-- Capabilities view (Piece 24): every tool Jarvis can actually
+               use, from GET /api/tools — grouped by category, with one
+               example prompt per tool. Nothing here is hardcoded: the
+               list, descriptions and categories all come from the server.
+               Only the example prompts live in the frontend (a small
+               lookup keyed by tool name in app.js); a tool with no
+               lookup entry shows its description with no example. Tools
+               marked "Coming soon" in the Connectors catalogue never
+               appear here — the endpoint does not return them. -->
+          <section class="view" id="view-capabilities" data-view="capabilities" aria-label="Capabilities">
+            <div class="view-content">
+              <div class="view-header">
+                <p class="eyebrow"><span class="eyebrow-num">08</span> &nbsp;·&nbsp; Capabilities</p>
+                <h2 class="view-title">What Jarvis can do</h2>
+                <p class="view-sub">Every tool Jarvis can actually use, straight from the server — tap an example to try it in chat.</p>
+                <button class="btn-ghost ask-about-btn" data-cmd="What can you do?">Ask Jarvis about this</button>
+              </div>
+              <div class="view-header-actions">
+                <button id="capabilities-refresh-btn" class="btn-ghost">Refresh</button>
+              </div>
+              <div class="library-toolbar">
+                <input id="capabilities-search-input" class="settings-input" type="search" placeholder="Search tools…" autocomplete="off" aria-label="Search tools">
+              </div>
+              <p id="capabilities-summary" class="key-status">Checking…</p>
+              <div id="capabilities-list" class="capabilities-list"></div>
+            </div>
+          </section>
+
           <!-- Settings view: all current settings sections, in order. -->
           <section class="view" id="view-settings" data-view="settings" aria-label="Settings">
             <div class="view-content">
               <div class="view-header">
-                <p class="eyebrow"><span class="eyebrow-num">08</span> &nbsp;·&nbsp; Settings</p>
+                <p class="eyebrow"><span class="eyebrow-num">09</span> &nbsp;·&nbsp; Settings</p>
                 <h2 class="view-title">Settings &amp; Privacy</h2>
                 <p class="view-sub">Your account, key, data and privacy — everything about this Companion.</p>
                 <button class="btn-ghost ask-about-btn" data-cmd="What is the system status?">Ask Jarvis about this</button>

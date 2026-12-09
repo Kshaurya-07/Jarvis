@@ -30,12 +30,13 @@ def test_mobile_companion_served(client):
     assert 'id="sidebar"' in html
     assert 'id="menu-btn"' in html
     assert 'id="sidebar-back-btn"' in html
-    for nav_id in ("nav-chat", "nav-ideas", "nav-library", "nav-connectors", "nav-activity", "nav-devices", "nav-status", "nav-settings"):
+    for nav_id in ("nav-chat", "nav-ideas", "nav-library", "nav-connectors", "nav-activity", "nav-devices", "nav-status", "nav-capabilities", "nav-settings"):
         assert f'id="{nav_id}"' in html
-    for view_id in ("view-chat", "view-ideas", "view-library", "view-connectors", "view-activity", "view-devices", "view-status", "view-settings"):
+    for view_id in ("view-chat", "view-ideas", "view-library", "view-connectors", "view-activity", "view-devices", "view-status", "view-capabilities", "view-settings"):
         assert f'id="{view_id}"' in html
     # Piece 3 adds the Devices nav item and view (Universal Phase 1).
     # Piece 23 adds the Status nav item and view.
+    # Piece 24 adds the Capabilities nav item and view.
 
 
 def test_mobile_manifest_served(client):
@@ -58,11 +59,11 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v23: Piece 23 System Status view in the Companion
+    # Caches app shell (v24: Piece 24 Capabilities view in the Companion
     # — bump on each shell change so the new shell reaches
     # users instead of the old cached one).
-    assert "jarvis-mobile-v23" in sw_code
-    assert "jarvis-mobile-v22" not in sw_code
+    assert "jarvis-mobile-v24" in sw_code
+    assert "jarvis-mobile-v23" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -2070,13 +2071,14 @@ def test_mobile_companion_piece23_status_html(client):
     assert html.index('id="nav-devices"') < html.index('id="nav-status"') < html.index('id="nav-settings"')
     # View order: Status section after Devices, before Settings.
     assert html.index('id="view-devices"') < html.index('id="view-status"') < html.index('id="view-settings"')
-    # Eyebrow numbering follows the new order (Status 07, Settings 08).
-    status = html.split('id="view-status"')[1].split('id="view-settings"')[0]
+    # Eyebrow numbering follows the new order (Status 07, Capabilities 08,
+    # Settings 09 — Piece 24 inserts Capabilities before Settings).
+    status = html.split('id="view-status"')[1].split('id="view-capabilities"')[0]
     assert "Status" in status
     assert "checked live from the server" in status
     assert '<span class="eyebrow-num">07</span>' in status
     settings = html.split('id="view-settings"')[1]
-    assert '<span class="eyebrow-num">08</span>' in settings
+    assert '<span class="eyebrow-num">09</span>' in settings
     # Jump targets for the Status rows' action buttons.
     for section_id in ("settings-key-section", "settings-devices-section",
                        "settings-notifications-section", "settings-extension-section"):
@@ -2251,3 +2253,178 @@ def test_mobile_companion_piece23_status_fixture_contract(client):
                   "summary.accuracy_pct", "succeeded", "total_tasks",
                   "generated_at"):
         assert field in js
+
+
+def test_mobile_companion_piece24_capabilities_html(client):
+    """Piece 24: the Capabilities nav item sits after Status (Settings
+    stays last), the Capabilities view exists with the ids the loader
+    needs, and the search box is present."""
+    res = client.get("/mobile/")
+    assert res.status_code == 200
+    html = res.text
+
+    assert 'id="nav-capabilities"' in html
+    assert 'data-view="capabilities"' in html
+    assert 'id="view-capabilities"' in html
+    assert 'id="capabilities-list"' in html
+    assert 'id="capabilities-summary"' in html
+    assert 'id="capabilities-refresh-btn"' in html
+    assert 'id="capabilities-search-input"' in html
+    # Sidebar order: Capabilities after Status, before Settings.
+    assert html.index('id="nav-status"') < html.index('id="nav-capabilities"') < html.index('id="nav-settings"')
+    # View order: Capabilities section after Status, before Settings.
+    assert html.index('id="view-status"') < html.index('id="view-capabilities"') < html.index('id="view-settings"')
+    # Eyebrow numbering follows the new order (Capabilities 08, Settings 09).
+    caps = html.split('id="view-capabilities"')[1].split('id="view-settings"')[0]
+    assert "What Jarvis can do" in caps
+    assert '<span class="eyebrow-num">08</span>' in caps
+    # Honest framing: the list comes from the server, nothing hardcoded.
+    assert "straight from the server" in caps
+
+
+def test_mobile_companion_piece24_capabilities_js(client):
+    """Piece 24: the Companion registers the capabilities view, fetches
+    GET /api/tools when it is shown (plus on Refresh), groups tools by
+    category, shows an honest chip for tools that need something, and
+    lets an example prompt fill the chat input and switch to Chat."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    # Plumbing: "capabilities" is a real view, loaded on show and on Refresh.
+    assert '"capabilities"' in js
+    assert 'if (name === "capabilities") loadCapabilities();' in js
+    assert "loadCapabilities" in js
+    assert "capabilities-refresh-btn" in js
+    assert "capabilitiesRefreshBtn" in js
+    assert "capabilitiesListEl" in js
+    assert "capabilitiesSearchInput" in js
+
+    # The one real source: GET /api/tools, fetched through apiFetch.
+    assert 'apiFetch("/api/tools"' in js
+    assert '"/api/tools"' in js
+    # Grouped by the response's category; tools rendered from data only.
+    assert "renderCapabilities" in js
+    assert "tool.category" in js
+    assert "capabilities-group" in js
+    assert "capability-card" in js
+    assert "tool.description" in js
+    # No hardcoded tool list, descriptions or counts in the shipped code:
+    # the only per-tool data in the frontend is the example-prompt lookup.
+    assert "CAPABILITY_EXAMPLES" in js
+    assert "capability-example" in js
+    # The example lookup is keyed by real registry tool names, and a tool
+    # with no lookup entry renders with no example rather than an invented one.
+    for tool_name in ("create_reminder", "list_gmail_messages",
+                      "get_daily_briefing", "web_search", "list_memories"):
+        assert f'"{tool_name}"' in js
+    assert "Remind me to call Kunal at 6 pm" in js
+    assert "no example" in js.lower()
+
+    # Requires chip: known values in plain words, unknown values shown
+    # as-is ("Needs: <value>"), never hidden; "none" shows no chip.
+    assert "capabilityRequiresLabel" in js
+    assert "Needs: Google connection" in js
+    assert "Needs: paired device" in js
+    assert '"Needs: " + requires' in js
+    assert 'requires === "none"' in js
+
+    # Search: client-side, instant, matches name / description / category.
+    assert "capabilityMatches" in js
+    assert "applyCapabilitiesFilter" in js
+    assert 'addEventListener("input", applyCapabilitiesFilter)' in js
+    assert "No tools match" in js
+
+    # Signed-out: plain sign-in wording, no fake list. Endpoint failing
+    # otherwise: plain unavailable wording, no fake list.
+    assert "Sign in to see what Jarvis can do." in js
+    assert "Capabilities are not available right now." in js
+    assert "CAPABILITIES_SIGNIN" in js
+    assert "CAPABILITIES_UNAVAILABLE" in js
+    # 401 is handled as signed-out, not as a generic failure.
+    assert "resp.status === 401" in js
+
+    # Example tap: fills the real chat input (#command-input) and
+    # switches to Chat — it fills, it does not send.
+    assert 'showView("chat")' in js
+    assert "commandInput.value = example" in js
+    assert "commandInput.focus()" in js
+    # The tap handler is bound per rendered example button, and the
+    # handler does not call the send path.
+    assert 'card.querySelector(".capability-example")' in js
+
+
+def test_mobile_companion_piece24_capabilities_css(client):
+    """Piece 24: Capabilities styling uses design tokens only, is static
+    (no animation), and stays fluid on phone widths."""
+    res = client.get("/mobile/style.css")
+    assert res.status_code == 200
+    css = res.text
+
+    for cls in (".capabilities-list", ".capabilities-group",
+                ".capabilities-group-title", ".capability-card",
+                ".capability-card-head", ".capability-name",
+                ".capability-requires", ".capability-desc",
+                ".capability-example"):
+        assert cls in css
+    # Tokens only: card background, primary name text, secondary desc text.
+    assert "var(--bg-card)" in css.split(".capability-card")[1].split("}")[0]
+    assert "var(--text-primary)" in css.split(".capability-name")[1].split("}")[0]
+    assert "var(--text-secondary)" in css.split(".capability-desc")[1].split("}")[0]
+    # Radii follow the design system (8px cards), pills only for chips.
+    assert "var(--radius-md)" in css.split(".capability-card")[1].split("}")[0]
+    # The requires chip is a badge pill (999px via the shared .badge rule).
+    assert "capability-requires" in css
+    # Static cards: no animation in the Piece 24 capabilities rules.
+    caps_css = css.split("/* --- Piece 24")[1].split("/* --- Settings view ---")[0]
+    assert "animation" not in caps_css
+    # Fluid width, no fixed pixel width that could overflow a phone.
+    assert "max-width: 720px" in css.split(".capabilities-list")[1].split("}")[0]
+
+
+def test_mobile_companion_piece24_capabilities_fixture_contract(client):
+    """Piece 24: a FIXTURE payload in the exact shape GET /api/tools
+    returns (labelled as a fixture — NOT real data) is well-formed, and
+    the served JS consumes every field of that contract. The backend
+    endpoint is built by a parallel worker; this test pins the frontend
+    to the contract so the two halves agree when they land."""
+    tools_fixture = [
+        {"name": "create_reminder", "description": "Create and store a local reminder on the laptop with title and due time.",
+         "category": "Reminders", "requires": "none"},
+        {"name": "list_gmail_messages", "description": "List recent Gmail message headers (sender, subject, date, snippet).",
+         "category": "Google", "requires": "google"},
+        {"name": "send_device_command", "description": "Send an allowlisted command to one of the user's approved devices.",
+         "category": "Devices", "requires": "device"},
+        {"name": "web_search", "description": "Search the web using an official search API to retrieve a small number of factual results.",
+         "category": "Search", "requires": "none"},
+        {"name": "future_fixture_tool", "description": "A fixture-only tool with a requires value the frontend has never seen.",
+         "category": "Search", "requires": "pairing"},
+    ]
+
+    # The fixture itself is contract-shaped and internally consistent.
+    assert all(set(t) == {"name", "description", "category", "requires"} for t in tools_fixture)
+    assert len({t["name"] for t in tools_fixture}) == len(tools_fixture)
+    categories = {t["category"] for t in tools_fixture}
+    assert categories == {"Reminders", "Google", "Devices", "Search"}
+    google_tools = [t for t in tools_fixture if t["requires"] == "google"]
+    assert len(google_tools) == 1
+    # A "Coming soon" connector tool never appears in the fixture: the
+    # endpoint does not return them, and the frontend adds none.
+    assert not any("coming soon" in t["description"].lower() for t in tools_fixture)
+
+    # The served JS reads every contract field the fixture carries, and
+    # renders unknown `requires` values as "Needs: <value>" (the fixture's
+    # "pairing" value must survive, not be hidden).
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+    for field in ("tool.name", "tool.description", "tool.category", "tool.requires"):
+        assert field in js
+    assert '"Needs: " + requires' in js
+    # Every fixture tool name has an example prompt in the lookup except
+    # the invented fixture-only tool — which must render with no example
+    # rather than an invented one.
+    for tool_name in ("create_reminder", "list_gmail_messages",
+                      "send_device_command", "web_search"):
+        assert f'"{tool_name}"' in js
+    assert "future_fixture_tool" not in js

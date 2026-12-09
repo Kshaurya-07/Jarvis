@@ -155,6 +155,7 @@ from app.core.google_auth import (
 from app.core.logger import action_logger, ActionLogEntry
 from app.services.agent_service import agent_service
 from app.services.extension_service import extension_service
+from app.tools.capabilities import tool_category, tool_requires
 from app.tools.registry import tool_registry
 from app.tools.reminders_tools import delete_reminder
 from app.tools.memory_tools import detect_sensitive_data
@@ -631,12 +632,22 @@ async def chat_stream_endpoint(
 
 @router.get("/tools", response_model=List[ToolInfo], tags=["Tools"])
 async def list_tools(user: UserIdentity = Depends(require_user)) -> List[ToolInfo]:
-    """Returns all currently active and approved tools."""
+    """Returns all currently active and approved tools.
+
+    Piece 24 (Companion "Capabilities" view): each entry also carries
+    ``category`` and ``requires``, derived from the live registry at
+    request time by ``app.tools.capabilities`` — never a hardcoded list,
+    so the view always matches what the chat actually registers. The
+    ~278 "Coming soon" Connectors catalogue apps are not tools and do
+    not appear here.
+    """
     return [
         ToolInfo(
             name=t.name,
             description=t.description,
             parameters=t.parameters,
+            category=tool_category(t),
+            requires=tool_requires(t),
         )
         for t in tool_registry.get_all_tools()
     ]
