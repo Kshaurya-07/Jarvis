@@ -137,7 +137,10 @@ def test_chat_budget_starts_at_request_entry(monkeypatch):
     import asyncio
 
     import app.services.agent_service as agent_service_mod
-    from app.core.gemini_errors import CHAT_TIME_BUDGET_SECONDS
+    from app.core.config import settings as _settings
+
+    # Effective budget is the env-driven setting (default 9.0s), not the
+    # module constant — the constant is only the documented default.
 
     captured = {}
     import app.core.byok as byok
@@ -166,7 +169,7 @@ def test_chat_budget_starts_at_request_entry(monkeypatch):
     # from after the 0.5s lookup (which would read ~9.5s).
     deadline = captured.get("deadline")
     assert deadline is not None
-    assert abs((deadline - start) - CHAT_TIME_BUDGET_SECONDS) < 0.3
+    assert abs((deadline - start) - _settings.CHAT_TIME_BUDGET_SECONDS) < 0.3
 
 
 def test_count_usage_both_postgres_single_query():

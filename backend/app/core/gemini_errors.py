@@ -23,8 +23,11 @@ Rules:
   entry), just under Vercel Hobby's 10s function kill. There is NO way
   to remove that wall in code — a request that runs past 10s dies with
   a Vercel timeout no matter what the code does. Only moving off
-  Vercel (Cloud Run, on hold) removes it. The 9s budget exists so the
-  user gets the friendly timeout message instead of a raw HTTP 504.
+  Vercel (Cloud Run — the hybrid chat service) removes it. The 9s
+  budget exists so the user gets the friendly timeout message instead
+  of a raw HTTP 504. Both values are env-driven (settings
+  CHAT_TIME_BUDGET_SECONDS / CHAT_PER_MODEL_TIMEOUT_SECONDS): Vercel
+  keeps the 9s/3s defaults, Cloud Run sets 60s/7s.
 - Full technical detail stays in server logs only; the UI gets the short
   message plus a short error code (``gemini_overloaded`` etc.).
 """
@@ -35,6 +38,7 @@ from typing import Optional, Tuple
 
 import httpx
 
+from app.core.config import settings
 from app.core.logger import app_logger
 
 # Vercel Hobby kills serverless functions at 10s. Keep one chat request
@@ -42,7 +46,14 @@ from app.core.logger import app_logger
 # history save, and serialization still fit before the gateway times out.
 # This is a code budget, NOT the removal of the limit — nothing in code
 # can make a Vercel function live past 10s. Only moving off Vercel
-# (Cloud Run, on hold) removes the wall.
+# (Cloud Run) removes the wall.
+#
+# These two constants are the DOCUMENTED VERCEL DEFAULTS only. The
+# effective values are read LIVE from settings on every call (see
+# chat_time_budget_seconds() / gemini_call_timeout_seconds() below):
+# Vercel leaves the env vars unset and gets 9.0/3.0; Cloud Run sets
+# CHAT_TIME_BUDGET_SECONDS=60 / CHAT_PER_MODEL_TIMEOUT_SECONDS=7.
+# Never read the constants directly in call code — read settings.
 CHAT_TIME_BUDGET_SECONDS = 9.0
 # One Gemini model attempt may take at most this long before the
 # client-side ``asyncio.wait_for`` in ``_call_generate`` aborts it and
@@ -52,6 +63,16 @@ CHAT_TIME_BUDGET_SECONDS = 9.0
 # Vercel kills the function and the user sees a raw HTTP 504. This is a
 # client-side cap only — it is never sent to Google.
 GEMINI_CALL_TIMEOUT_SECONDS = 3.0
+
+
+def chat_time_budget_seconds() -> float:
+    """Effective overall chat budget (seconds), live from settings."""
+    return float(settings.CHAT_TIME_BUDGET_SECONDS)
+
+
+def gemini_call_timeout_seconds() -> float:
+    """Effective per-model attempt cap (seconds), live from settings."""
+    return float(settings.CHAT_PER_MODEL_TIMEOUT_SECONDS)
 # Deadline the Google GenAI SDK declares to the API
 # (google-genai HttpOptions.timeout, in milliseconds). Google's
 # generateContent endpoint rejects a declared deadline under 10s
@@ -206,8 +227,8 @@ async def _call_generate(client, model, contents, config, deadline: Optional[flo
     Running the blocking SDK call in a thread with ``wait_for`` enforces
     the cap.
     """
-    remaining = (deadline - time.monotonic()) if deadline is not None else GEMINI_CALL_TIMEOUT_SECONDS
-    timeout = max(0.5, min(GEMINI_CALL_TIMEOUT_SECONDS, remaining))
+    remaining = (deadline - time.monotonic()) if deadline is not None else gemini_call_timeout_seconds()
+    timeout = max(0.5, min(gemini_call_timeout_seconds(), remaining))
     try:
         return await asyncio.wait_for(
             asyncio.to_thread(
@@ -246,7 +267,7 @@ async def generate_content_with_retry(
       kill.
     """
     if deadline is None:
-        deadline = time.monotonic() + CHAT_TIME_BUDGET_SECONDS
+        deadline = time.monotonic() + chat_time_budget_seconds()
     chain = build_model_chain(model, fallback_model)
 
     last_exc: Optional[BaseException] = None

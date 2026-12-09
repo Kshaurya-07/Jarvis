@@ -237,7 +237,7 @@ def test_deadline_expiry_mid_stream_yields_timeout(monkeypatch):
         await asyncio.sleep(5)  # past the patched 2s budget; sleep is cancellable
         yield _chunk("world")
 
-    monkeypatch.setattr("app.services.agent_service.CHAT_TIME_BUDGET_SECONDS", 2.0)
+    monkeypatch.setattr(settings, "CHAT_TIME_BUDGET_SECONDS", 2.0)
     captured = {}
     resp = _stream(monkeypatch, USER_S, "hello", [], [_slow_stream], captured)
     assert resp.status_code == 200, resp.text

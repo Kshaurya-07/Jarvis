@@ -10,12 +10,12 @@ from google.genai import types
 
 from app.core.config import settings
 from app.core.gemini_errors import (
-    CHAT_TIME_BUDGET_SECONDS,
-    GEMINI_CALL_TIMEOUT_SECONDS,
     GEMINI_HTTP_TIMEOUT_SECONDS,
     build_model_chain,
+    chat_time_budget_seconds,
     classify_gemini_error,
     generate_content_with_retry,
+    gemini_call_timeout_seconds,
     is_chain_continuing_error,
 )
 from app.core.logger import app_logger
@@ -197,7 +197,7 @@ async def _stream_one_call(client, model, contents, config, deadline):
     """Yield raw chunks from ONE streaming model call.
 
     Each ``__anext__`` is wrapped in ``asyncio.wait_for`` capped at
-    ``min(GEMINI_CALL_TIMEOUT_SECONDS, remaining budget)``; a timeout
+    ``min(settings.CHAT_PER_MODEL_TIMEOUT_SECONDS, remaining budget)``; a timeout
     raises ``TimeoutError``. The async iterator is always ``aclose()``d
     on early exit (timeout / error / abandoned iteration) so no half-open
     stream is left behind. The sync iterator + thread pattern used by the
@@ -221,10 +221,10 @@ async def _stream_one_call(client, model, contents, config, deadline):
     )
     try:
         while True:
-            remaining = (deadline - time.monotonic()) if deadline is not None else GEMINI_CALL_TIMEOUT_SECONDS
+            remaining = (deadline - time.monotonic()) if deadline is not None else gemini_call_timeout_seconds()
             if remaining <= 0:
                 raise TimeoutError("Gemini call exceeded the chat time budget")
-            timeout = max(0.5, min(GEMINI_CALL_TIMEOUT_SECONDS, remaining))
+            timeout = max(0.5, min(gemini_call_timeout_seconds(), remaining))
             try:
                 chunk = await asyncio.wait_for(agen.__anext__(), timeout=timeout)
             except StopAsyncIteration:
@@ -261,7 +261,7 @@ async def _stream_generate_with_retry(client, *, model, contents, config,
     budget is already spent.
     """
     if deadline is None:
-        deadline = time.monotonic() + CHAT_TIME_BUDGET_SECONDS
+        deadline = time.monotonic() + chat_time_budget_seconds()
     chain = build_model_chain(model, fallback_model)
 
     last_exc: Optional[BaseException] = None
@@ -308,9 +308,11 @@ class AgentService:
                 "free Gemini key in Settings (Google AI Studio) before chatting."
             )
         # Fail fast instead of hanging: the client-side wait_for in
-        # _call_generate caps one call at GEMINI_CALL_TIMEOUT_SECONDS,
-        # so a slow/overloaded Gemini cannot push the request past
-        # Vercel's 10s function timeout (raw HTTP 504). The SDK's own
+        # _call_generate caps one call at
+        # settings.CHAT_PER_MODEL_TIMEOUT_SECONDS, so a slow/overloaded
+        # Gemini cannot push the request past the chat time budget
+        # (Vercel's 10s function timeout — raw HTTP 504 — on Vercel;
+        # the 60s budget on Cloud Run). The SDK's own
         # HttpOptions.timeout is the deadline Google sees, and Google
         # rejects anything under 10s — so it uses the separate
         # GEMINI_HTTP_TIMEOUT_SECONDS (30s) as a safety net only.
@@ -394,7 +396,7 @@ class AgentService:
         # the model up to 9s AFTER slow pre-call work, which is what pushed
         # cold "hello" calls past Vercel's 10s limit.
         t0 = time.monotonic()
-        deadline = t0 + CHAT_TIME_BUDGET_SECONDS
+        deadline = t0 + chat_time_budget_seconds()
 
         from app.core.byok import load_user_key
 
@@ -684,7 +686,7 @@ class AgentService:
 
         # Same budget rule as chat(): starts at request entry.
         t0 = time.monotonic()
-        deadline = t0 + CHAT_TIME_BUDGET_SECONDS
+        deadline = t0 + chat_time_budget_seconds()
 
         from app.core.byok import load_user_key
 

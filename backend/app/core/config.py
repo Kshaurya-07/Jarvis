@@ -43,6 +43,23 @@ class Settings(BaseSettings):
     # requests from the owner's own laptop are trusted without sign-in, so
     # local development and the existing test suite keep working.
     CLOUD_MODE: bool = False
+    # --- Cloud Run hybrid (2026-12-10) ---------------------------------
+    # The chat service also runs as a persistent server on Cloud Run
+    # (same FastAPI app, same routes/auth/Postgres). Cloud Run's host
+    # is a single exact ``*.run.app`` hostname — configure it here so
+    # ``is_allowed_host`` accepts exactly that host and no other
+    # ``*.run.app`` host. Unset = no Cloud Run host is accepted.
+    CLOUD_RUN_HOST: Optional[str] = None
+    # Chat time budgets, env-driven so Vercel and Cloud Run differ:
+    # Vercel Hobby kills functions at 10s, so the defaults keep one
+    # request inside that wall (9s overall, 3s per model attempt).
+    # Cloud Run has no 10s wall — set CHAT_TIME_BUDGET_SECONDS=60 and
+    # CHAT_PER_MODEL_TIMEOUT_SECONDS=7 there (see
+    # backend/deploy-cloudrun.sh). Read LIVE from settings by
+    # gemini_errors / agent_service on every call; the module constants
+    # in gemini_errors.py are only the documented Vercel defaults.
+    CHAT_TIME_BUDGET_SECONDS: float = 9.0
+    CHAT_PER_MODEL_TIMEOUT_SECONDS: float = 3.0
     # Secret used to sign Jarvis session JWTs (HS256) and, as a fallback, to
     # derive the BYOK encryption key. REQUIRED in cloud mode; generate a
     # long random value. Never

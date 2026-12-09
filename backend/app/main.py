@@ -77,6 +77,18 @@ def is_allowed_host(host_header: str) -> bool:
     # (and the frontend's host, for same-project calls) must be accepted.
     if settings.CLOUD_MODE and bool(VERCEL_HOST_REGEX.match(host_clean)):
         return True
+    # Hybrid (Cloud Run, 2026-12-10): the chat service runs on ONE exact
+    # *.run.app host, configured via CLOUD_RUN_HOST (e.g.
+    # jarvis-chat-abc123-uc.a.run.app). Accept exactly that host (with an
+    # optional port suffix) — NEVER all of *.run.app, which would let any
+    # Cloud Run service impersonate this backend. Unset = no run.app
+    # host is accepted. Gated on CLOUD_MODE like the Vercel branch:
+    # the Cloud Run service always runs with CLOUD_MODE=true.
+    if settings.CLOUD_MODE and settings.CLOUD_RUN_HOST:
+        configured = settings.CLOUD_RUN_HOST.strip().lower()
+        host_lower = host_clean.lower()
+        if host_lower == configured or host_lower.startswith(configured + ":"):
+            return True
     if settings.TAILSCALE_HOST and host_clean.startswith(settings.TAILSCALE_HOST):
         return True
     return False

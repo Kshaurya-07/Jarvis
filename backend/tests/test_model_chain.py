@@ -189,15 +189,22 @@ def test_build_model_chain_keeps_configured_models():
 
 
 def test_chain_timeouts_fit_inside_vercel_wall():
-    """The budget math: 9s overall (just under Vercel's 10s kill), 3s
-    per model attempt (so 2-3 models fit in one request), and the SDK's
-    declared deadline stays >= 10s (Google rejects anything lower)."""
-    assert CHAT_TIME_BUDGET_SECONDS == 9.0
-    assert CHAT_TIME_BUDGET_SECONDS < 10.0  # Vercel Hobby kills at 10s
-    assert GEMINI_CALL_TIMEOUT_SECONDS == 3.0
-    assert GEMINI_CALL_TIMEOUT_SECONDS < CHAT_TIME_BUDGET_SECONDS
-    assert CHAT_TIME_BUDGET_SECONDS // GEMINI_CALL_TIMEOUT_SECONDS >= 2  # >= 2 models fit
+    """The budget math (Vercel defaults): 9s overall (just under
+    Vercel's 10s kill), 3s per model attempt (so 2-3 models fit in one
+    request), and the SDK's declared deadline stays >= 10s (Google
+    rejects anything lower). The values are env-driven settings, not
+    hardcoded: the module constants are only the documented defaults,
+    and Cloud Run overrides them (60s/7s) — see
+    test_cloudrun_hybrid.py for the override proof."""
+    assert settings.CHAT_TIME_BUDGET_SECONDS == 9.0
+    assert settings.CHAT_TIME_BUDGET_SECONDS < 10.0  # Vercel Hobby kills at 10s
+    assert settings.CHAT_PER_MODEL_TIMEOUT_SECONDS == 3.0
+    assert settings.CHAT_PER_MODEL_TIMEOUT_SECONDS < settings.CHAT_TIME_BUDGET_SECONDS
+    assert settings.CHAT_TIME_BUDGET_SECONDS // settings.CHAT_PER_MODEL_TIMEOUT_SECONDS >= 2  # >= 2 models fit
     assert GEMINI_HTTP_TIMEOUT_SECONDS >= 10.0
+    # Module constants stay as the documented Vercel defaults.
+    assert CHAT_TIME_BUDGET_SECONDS == 9.0
+    assert GEMINI_CALL_TIMEOUT_SECONDS == 3.0
 
 
 # --- Non-streaming chain ----------------------------------------------------

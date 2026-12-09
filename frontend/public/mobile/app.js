@@ -615,6 +615,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let remoteSessionToken = null;
   const GATEWAY_URL_KEY = "jarvis_tailscale_gateway_url";
   const API_BASE_URL_KEY = "jarvis_api_base_url";
+  const CHAT_API_BASE_URL_KEY = "jarvis_chat_api_base_url";
 
   // localStorage can throw (private mode, disabled storage) — never let a
   // settings read break boot. Reads return "" and writes no-op on failure.
@@ -636,6 +637,19 @@ document.addEventListener("DOMContentLoaded", () => {
     const fromConfig = (window.JARVIS_CONFIG && window.JARVIS_CONFIG.apiBaseUrl || "").trim();
     if (fromConfig) return fromConfig.replace(/\/+$/, "");
     const fromSettings = safeLocalGet(API_BASE_URL_KEY).trim();
+    return fromSettings ? fromSettings.replace(/\/+$/, "") : "";
+  }
+
+  // Hybrid (Cloud Run): ONLY the two chat calls use this base.
+  // window.JARVIS_CONFIG.chatApiBaseUrl (config.js) or the Settings field
+  // below overrides it; "" (default) = same origin, i.e. chat goes to the
+  // Vercel backend exactly as today. Config wins over Settings, mirroring
+  // configuredApiBaseUrl. Never hardcode a URL that does not exist yet —
+  // until the Cloud Run chat service exists this stays "".
+  function configuredChatApiBaseUrl() {
+    const fromConfig = (window.JARVIS_CONFIG && window.JARVIS_CONFIG.chatApiBaseUrl || "").trim();
+    if (fromConfig) return fromConfig.replace(/\/+$/, "");
+    const fromSettings = safeLocalGet(CHAT_API_BASE_URL_KEY).trim();
     return fromSettings ? fromSettings.replace(/\/+$/, "") : "";
   }
 
@@ -669,9 +683,18 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   async function apiFetch(endpoint, options = {}) {
+    // A per-call baseUrl override (used by the chat calls for the Cloud
+    // Run hybrid): when present it wins over the configured base, and ""
+    // means same-origin. It is stripped before the options reach fetch.
     // Only legacy /api/remote/* pairing calls may go to the Tailscale
     // gateway; every other cloud endpoint stays on the configured base.
-    const baseUrl = endpoint.startsWith("/api/remote/") ? getRemoteBaseUrl() : getBaseUrl();
+    let baseUrl;
+    if ("baseUrl" in options) {
+      baseUrl = options.baseUrl || "";
+      delete options.baseUrl;
+    } else {
+      baseUrl = endpoint.startsWith("/api/remote/") ? getRemoteBaseUrl() : getBaseUrl();
+    }
     const url = baseUrl ? `${baseUrl}${endpoint}` : endpoint;
     options.headers = options.headers || {};
     if (remoteSessionToken) {
@@ -738,6 +761,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const deleteKeyBtn = document.getElementById("delete-key-btn");
   const keyMessageEl = document.getElementById("key-message");
   const apiBaseUrlInput = document.getElementById("api-base-url-input");
+  const chatApiBaseUrlInput = document.getElementById("chat-api-base-url-input");
   let meState = { authenticated: false, has_key: false };
   let meResolved = false; // true once /api/auth/me has answered at least once
   let noticeDismissed = false; // user closed the sign-in notice this session
@@ -2211,6 +2235,17 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // Hybrid (Cloud Run): the chat service URL, same localStorage pattern
+  // as the backend URL above. Blank = same origin (Vercel chat, as
+  // today). No health/auth re-check here — chat is the only caller and
+  // it resolves the base fresh on every turn.
+  if (chatApiBaseUrlInput) {
+    chatApiBaseUrlInput.value = safeLocalGet(CHAT_API_BASE_URL_KEY);
+    chatApiBaseUrlInput.addEventListener("change", () => {
+      safeLocalSet(CHAT_API_BASE_URL_KEY, chatApiBaseUrlInput.value.trim());
+    });
+  }
+
   // Login redirect landing: ?login=success / ?login=error on /mobile/.
   (function handleLoginReturn() {
     const params = new URLSearchParams(window.location.search);
@@ -2517,15 +2552,19 @@ document.addEventListener("DOMContentLoaded", () => {
     throw new Error(friendlyDetail(errData.detail, "Something went wrong — please try again."));
   }
 
-  async function sendChatNonStreaming(text) {
+  async function sendChatNonStreaming(text, baseUrl) {
     // Today's /api/chat path, unchanged: the stream fallback calls this
     // when no SSE event has arrived yet, and it runs the same error
     // mapping as the stream's non-ok responses.
+    // Hybrid: baseUrl picks the service. Undefined = the configured chat
+    // base (Cloud Run when set, same-origin otherwise); "" = same-origin
+    // explicitly — the Vercel fallback after a Cloud Run attempt failed.
     const response = await apiFetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message: text }),
       signal: activeAbortController.signal,
+      baseUrl: baseUrl === undefined ? configuredChatApiBaseUrl() : baseUrl,
     });
     if (!response.ok) await throwChatHttpError(response);
     const data = await response.json();
@@ -2549,8 +2588,14 @@ document.addEventListener("DOMContentLoaded", () => {
     //     died, AFTER reply text or tool work arrived; the failure
     //     is already in the chat (partial text kept, or the error
     //     shown as the reply).
-    // Non-ok HTTP responses throw via the shared mapping (no
-    // fallback — an HTTP error is a real answer from the server).
+    // Hybrid: the stream goes to the configured chat base (Cloud Run
+    // when set, same-origin otherwise). A Cloud Run attempt that fails
+    // before any content — network error, non-ok HTTP response, or an
+    // `error` event — returns "fallback" exactly like a same-origin
+    // stream that never started, and the caller retries once via
+    // same-origin /api/chat on Vercel. With no chat base set, a non-ok
+    // HTTP response still throws via the shared mapping (no fallback —
+    // an HTTP error is a real answer from the server).
     // AbortError propagates to the caller's stop handling.
     let response;
     try {
@@ -2559,15 +2604,27 @@ document.addEventListener("DOMContentLoaded", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: text }),
         signal: activeAbortController.signal,
+        baseUrl: configuredChatApiBaseUrl(),
       });
     } catch (err) {
       if (err.name === "AbortError") throw err;
       if (err.name === "TypeError") return { outcome: "fallback" };
+      // Hybrid: the chat service is unreachable in a way fetch did not
+      // classify as a TypeError — fall back once to same-origin
+      // /api/chat instead of showing the error. With no chat base set
+      // this path is unreachable in practice (the same-origin attempt
+      // is already the fallback), so today's behaviour is unchanged.
+      if (configuredChatApiBaseUrl()) return { outcome: "fallback" };
       if (streamBubble) streamBubble.remove();
       throw err;
     }
     if (!response.ok) {
       if (streamBubble) streamBubble.remove();
+      // Hybrid: the stream went to Cloud Run and came back with an HTTP
+      // error — fall back once to same-origin /api/chat rather than
+      // showing the error. Same-origin errors keep today's behaviour
+      // (a real answer from the server, shown via the shared mapping).
+      if (configuredChatApiBaseUrl()) return { outcome: "fallback" };
       await throwChatHttpError(response);
     }
     if (!response.body) return { outcome: "fallback" };
@@ -2751,8 +2808,11 @@ document.addEventListener("DOMContentLoaded", () => {
         // or an `error` event arrived before any text/tool work: one
         // retry over the plain /api/chat path, unchanged. Usage is
         // recorded only on `done`, so this cannot double-charge.
+        // Hybrid: the retry is ALWAYS same-origin (""), whether the
+        // stream attempt went to Cloud Run or stayed same-origin —
+        // Vercel is the fallback for a failed Cloud Run chat call.
         if (streamBubble) streamBubble.remove();
-        const data = await sendChatNonStreaming(text);
+        const data = await sendChatNonStreaming(text, "");
         await finishTurn(data);
       }
       // "error-shown": the failure is already in the chat (partial

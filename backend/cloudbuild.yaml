@@ -1,0 +1,30 @@
+# Cloud Build config: build the Jarvis chat backend image and push it to
+# Artifact Registry. Runs in GCP — no local Docker needed.
+#
+# Invoked from the repo root by backend/deploy-cloudrun.sh:
+#   gcloud builds submit --config backend/cloudbuild.yaml .
+# The build context is backend/ (see the `dir:` below), so the
+# Dockerfile's `COPY . .` copies the backend package and
+# `import app...` works in the image.
+#
+# Substitutions (override with --substitutions on the gcloud call):
+#   _REGION  — Artifact Registry region (default asia-south1, Mumbai)
+#   _REPO    — Artifact Registry repository name (created by the deploy
+#              script if it does not exist yet)
+#   _TAG     — image tag (default latest)
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    dir: 'backend'
+    args:
+      - 'build'
+      - '-t'
+      - '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/jarvis-chat:${_TAG}'
+      - '.'
+images:
+  - '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/jarvis-chat:${_TAG}'
+substitutions:
+  _REGION: 'asia-south1'
+  _REPO: 'jarvis-repo'
+  _TAG: 'latest'
+options:
+  logging: CLOUD_LOGGING_ONLY

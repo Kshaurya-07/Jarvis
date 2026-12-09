@@ -59,10 +59,11 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v30: removed search + trace panels — bump on each shell change so the new shell reaches
-    # users instead of the old cached one).
-    assert "jarvis-mobile-v30" in sw_code
-    assert "jarvis-mobile-v29" not in sw_code
+    # Caches app shell (v31: hybrid chat routing to Cloud Run with a
+    # same-origin Vercel fallback — bump on each shell change so the new
+    # shell reaches users instead of the old cached one).
+    assert "jarvis-mobile-v31" in sw_code
+    assert "jarvis-mobile-v30" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -1521,7 +1522,7 @@ def test_mobile_companion_piece14_replay_and_speech_progress(client):
     assert "markReplayableReply(data.reply);" in finish_fn
     # The non-streaming path still appends the live reply bubble
     # (with its tool pills) before finishTurn marks it replayable.
-    non_stream_fn = js.split("async function sendChatNonStreaming(text)")[1].split("async function sendChatStream")[0]
+    non_stream_fn = js.split("async function sendChatNonStreaming(text, baseUrl)")[1].split("async function sendChatStream")[0]
     assert 'appendMessage("assistant", data.reply, data.tools_executed);' in non_stream_fn
     # Every assistant message carries a hidden Replay button; only the
     # most recent reply's is ever shown.
@@ -1841,6 +1842,89 @@ def test_mobile_companion_stream_error_before_content_falls_back(client):
     assert '"fallback"' in js
     assert "sendChatNonStreaming" in js
     assert "if (streamBubble) streamBubble.remove();" in js
+
+
+def test_mobile_companion_hybrid_chat_routing_and_fallback(client):
+    """Hybrid (Cloud Run, free tier): ONLY the two chat calls may go to
+    the chat service. POST /api/chat and POST /api/chat/stream use
+    chatApiBaseUrl (config.js or Settings) when it is set; every other
+    /api call stays on the existing apiBaseUrl / same-origin path.
+    Default chatApiBaseUrl is "" (same origin = Vercel chat, exactly as
+    today), and no Cloud Run URL is hardcoded anywhere.
+    If a Cloud Run chat call fails — network error, non-ok response, or
+    a stream error before any content — the turn falls back ONCE to
+    same-origin /api/chat on Vercel, reusing the existing sawContent
+    stream→non-streaming fallback (no second fallback, no duplicate)."""
+    config_res = client.get("/mobile/config.js")
+    assert config_res.status_code == 200
+    config = config_res.text
+    # The chat base exists and defaults to "" (same origin). It is the
+    # Cloud Run chat service URL only when that service actually exists.
+    assert "chatApiBaseUrl" in config
+    assert 'chatApiBaseUrl: ""' in config
+    assert "apiBaseUrl" in config
+    # No real Cloud Run URL is hardcoded in the shipped config.
+    assert "run.app" not in config
+    assert "cloudrun" not in config.lower()
+
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    # The chat base resolves from config first, then the Settings field
+    # (same localStorage pattern as apiBaseUrl); "" = same origin.
+    assert "CHAT_API_BASE_URL_KEY" in js
+    assert 'CHAT_API_BASE_URL_KEY = "jarvis_chat_api_base_url"' in js
+    assert "function configuredChatApiBaseUrl()" in js
+    assert "window.JARVIS_CONFIG.chatApiBaseUrl" in js
+    assert "safeLocalGet(CHAT_API_BASE_URL_KEY)" in js
+    # Settings field mirrors the backend-URL field (same wiring).
+    assert "chatApiBaseUrlInput" in js
+    assert 'getElementById("chat-api-base-url-input")' in js
+    assert "safeLocalSet(CHAT_API_BASE_URL_KEY" in js
+
+    # apiFetch takes a per-call baseUrl override; without one, routing
+    # is exactly as before (configured base, Tailscale only for
+    # /api/remote/*). The override is stripped before reaching fetch.
+    assert '"baseUrl" in options' in js
+    assert "delete options.baseUrl;" in js
+
+    # Both chat calls go through the chat base: the stream fetch and
+    # the non-streaming call (which resolves the chat base itself when
+    # no explicit base is passed).
+    assert "baseUrl: configuredChatApiBaseUrl()" in js
+    assert "baseUrl: baseUrl === undefined ? configuredChatApiBaseUrl() : baseUrl" in js
+    # ...and only the chat calls carry the override: every other /api
+    # call uses the plain apiFetch path (no per-call base).
+    assert js.count("baseUrl: configuredChatApiBaseUrl()") == 1
+    assert js.count("configuredChatApiBaseUrl()") == 5  # def + 2 call sites + 2 fallback guards
+
+    # Fallback: a Cloud Run chat attempt that fails before any content
+    # returns the existing "fallback" outcome, and the caller retries
+    # ONCE via same-origin /api/chat (explicit "" base) on Vercel.
+    assert 'sendChatNonStreaming(text, "")' in js
+    # Both failure points in the stream attempt guard on the chat base:
+    # a fetch throw that is not an AbortError/TypeError, and a non-ok
+    # HTTP response from the chat service.
+    assert js.count('if (configuredChatApiBaseUrl()) return { outcome: "fallback" };') == 2
+    # Same-origin errors keep today's behaviour: the shared mapping
+    # throws (a real answer from the server), no fallback.
+    assert "await throwChatHttpError(response);" in js
+    # The existing sawContent fallback handling is reused, not
+    # duplicated: one fallback outcome, one non-streaming retry.
+    assert "let sawContent = false;" in js
+    assert js.count('outcome: "fallback"') >= 3
+
+    # The Settings field exists in the served HTML, next to the
+    # backend-URL field, and nothing else in the shell changed shape.
+    html_res = client.get("/mobile/")
+    assert html_res.status_code == 200
+    html = html_res.text
+    assert 'id="chat-api-base-url-input"' in html
+    assert 'id="api-base-url-input"' in html
+    # Shortcuts row, streaming and the other views are intact.
+    assert "shortcuts" in html.lower()
+    assert 'id="chat-stream"' in html
 
 
 def test_mobile_companion_piece17_trace_panel_js(client):

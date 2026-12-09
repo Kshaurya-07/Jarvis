@@ -1,0 +1,10 @@
+# Keep the Cloud Run image lean: no tests, no local venvs, no caches.
+# NOTE: benchmarks/ is deliberately NOT excluded — the /benchmarks
+# endpoint serves backend/benchmarks/results.json (16K); excluding it
+# would turn that endpoint into a 404.
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+tests/

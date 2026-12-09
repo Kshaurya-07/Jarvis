@@ -646,6 +646,11 @@
                   <label for="api-base-url-input" style="display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;">Backend URL (optional)</label>
                   <input type="url" id="api-base-url-input" class="settings-input" placeholder="https://your-backend.example.com" autocomplete="off" spellcheck="false" style="width:100%; padding:0.5rem; background:#121215; border:1px solid var(--line); border-radius:6px; color:#f5f1e8; font-size:0.85rem;">
                 </div>
+                <div class="form-group" style="margin-top: 0.5rem;">
+                  <label for="chat-api-base-url-input" style="display:block; font-size:0.8rem; font-weight:600; margin-bottom:0.25rem;">Chat service URL (optional)</label>
+                  <input type="url" id="chat-api-base-url-input" class="settings-input" placeholder="https://your-chat-service.example.com" autocomplete="off" spellcheck="false" style="width:100%; padding:0.5rem; background:#121215; border:1px solid var(--line); border-radius:6px; color:#f5f1e8; font-size:0.85rem;">
+                  <small style="display:block; color:var(--text-muted); font-size:0.75rem; margin-top:0.25rem;">Only chat goes here (Cloud Run). Leave blank to keep chat on the backend above. If the chat service fails, chat falls back once to the backend above.</small>
+                </div>
               </section>
 
               <section class="settings-section highlight-section">
