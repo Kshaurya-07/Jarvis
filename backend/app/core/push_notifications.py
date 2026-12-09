@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import datetime
+import hmac
 import json
 import logging
 import re
@@ -595,6 +596,70 @@ def check_due_reminders(user) -> Dict[str, Any]:
             already.add(rid)
             notified.append({"id": rid, "title": title})
     return {"checked": checked, "notified": notified, "failed": failed, "pruned": pruned}
+
+
+# ---------------------------------------------------------------------------
+# Piece 18: scheduled background due checks
+# ---------------------------------------------------------------------------
+
+def valid_cron_token(token) -> bool:
+    """True when ``token`` matches a configured cron secret.
+
+    Constant-time comparison against both ``CRON_SECRET`` (Vercel
+    auto-generated, sent by Vercel cron) and ``JARVIS_CRON_SECRET``
+    (manually set, used by the runtime cron). Each secret must be a
+    non-empty string; False when neither is configured or the token is
+    empty / not a string. Neither the token nor any secret is logged.
+    """
+    if not isinstance(token, str) or not token:
+        return False
+    for secret in (settings.CRON_SECRET, settings.JARVIS_CRON_SECRET):
+        if isinstance(secret, str) and secret and hmac.compare_digest(token, secret):
+            return True
+    return False
+
+
+def sweep_due_reminders_for_all_subscribed_users() -> Dict[str, Any]:
+    """Check due reminders for every push-subscribed user.
+
+    Enumerates subscribed namespaces from the store and runs the
+    EXISTING :func:`check_due_reminders` for each — same once-only
+    guard, same delivery and pruning — so a reminder notified by the
+    scheduled sweep is never re-notified by the per-user check (and
+    vice versa). Aggregates ONLY counts: no namespaces, emails,
+    endpoints, reminder titles, or any user data in the result. A
+    per-user exception counts as failed and never aborts the sweep.
+    """
+    counts = {
+        "users_checked": 0,
+        "users_notified": 0,
+        "notified": 0,
+        "failed": 0,
+        "pruned": 0,
+    }
+    try:
+        namespaces = _get_store().list_push_subscribed_namespaces()
+    except Exception:
+        logger.warning("Scheduled due-reminder sweep could not list subscribed users.")
+        return counts
+    from app.core.user_context import NamespaceIdentity
+
+    for namespace in namespaces or []:
+        counts["users_checked"] += 1
+        try:
+            result = check_due_reminders(NamespaceIdentity(namespace=str(namespace)))
+        except Exception:
+            # Never log the namespace or any user data.
+            logger.warning("Scheduled due-reminder check failed for one user.", exc_info=True)
+            counts["failed"] += 1
+            continue
+        notified = result.get("notified") or []
+        counts["notified"] += len(notified)
+        counts["failed"] += int(result.get("failed") or 0)
+        counts["pruned"] += int(result.get("pruned") or 0)
+        if notified:
+            counts["users_notified"] += 1
+    return counts
 
 
 # ---------------------------------------------------------------------------

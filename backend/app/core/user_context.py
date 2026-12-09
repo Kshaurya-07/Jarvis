@@ -52,6 +52,28 @@ class UserIdentity:
 
 LOCAL_OWNER = UserIdentity(sub=LOCAL_OWNER_SUB)
 
+
+@dataclass(frozen=True)
+class NamespaceIdentity:
+    """A user identified only by their stored namespace.
+
+    Server-side sweeps (Piece 18 scheduled due checks) enumerate
+    subscribed namespaces from the store — the Google ``sub`` cannot be
+    recovered from the namespace hash, so there is no UserIdentity to
+    build. This carries just the namespace (plus the optional email /
+    name the store may already know) and satisfies every attribute the
+    store accesses: ``.namespace``, ``.email``, ``.name`` and
+    ``.is_local_owner``.
+    """
+
+    namespace: str
+    email: Optional[str] = None
+    name: Optional[str] = None
+
+    @property
+    def is_local_owner(self) -> bool:
+        return self.namespace == "local-owner"
+
 _current_user: contextvars.ContextVar[Optional[UserIdentity]] = contextvars.ContextVar(
     "jarvis_current_user", default=None
 )

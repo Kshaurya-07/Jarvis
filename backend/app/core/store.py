@@ -441,6 +441,13 @@ class UserStore:
     def set_setting(self, user: UserIdentity, key: str, value: Any) -> None:
         raise NotImplementedError
 
+    # -- Piece 18: scheduled background due checks --
+    # Namespaces with at least one stored push subscription, so the
+    # scheduled sweep can check due reminders without a signed-in user.
+    # Returns namespace strings only — never endpoints or user data.
+    def list_push_subscribed_namespaces(self) -> List[str]:
+        raise NotImplementedError
+
     # -- whole-account wipe / export helpers --
     def clear_all_user_data(self, user: UserIdentity) -> Dict[str, int]:
         raise NotImplementedError
@@ -1172,6 +1179,41 @@ class FileUserStore(UserStore):
         data[key] = value
         p = self._settings_file(user)
         p.write_text(json.dumps(data), encoding="utf-8")
+
+    def list_push_subscribed_namespaces(self) -> List[str]:
+        """Namespaces with a non-empty stored ``push_subscriptions`` list.
+
+        Scans ``data/users/<namespace>/settings.json`` plus the local
+        owner's top-level ``data/settings.json``. A malformed file is
+        skipped, never raised — one bad file must not break the sweep.
+        """
+        namespaces: List[str] = []
+        users_dir = settings.DATA_DIR / "users"
+        try:
+            setting_files = sorted(users_dir.glob("*/settings.json")) if users_dir.exists() else []
+        except Exception:
+            setting_files = []
+        for path in setting_files:
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(data, dict):
+                continue
+            subs = data.get("push_subscriptions")
+            if isinstance(subs, list) and subs:
+                namespaces.append(path.parent.name)
+        try:
+            local_file = settings.DATA_DIR / "settings.json"
+            if local_file.exists():
+                data = json.loads(local_file.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    subs = data.get("push_subscriptions")
+                    if isinstance(subs, list) and subs:
+                        namespaces.append("local-owner")
+        except Exception:
+            pass
+        return namespaces
 
 
 # ---------------------------------------------------------------------------
@@ -1909,6 +1951,32 @@ class PostgresUserStore(UserStore):
             "ON CONFLICT (user_ns, setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value, updated_at=now()",
             (user.namespace, key, json.dumps(value)),
         )
+
+    def list_push_subscribed_namespaces(self) -> List[str]:
+        """Namespaces with a non-empty stored ``push_subscriptions`` list.
+
+        The JSON is parsed in Python so a bad row is skipped, never
+        raised — one bad row must not break the sweep. A database error
+        returns an empty list (the sweep then notifies nobody) rather
+        than raising into the scheduled endpoint.
+        """
+        try:
+            rows = self._fetch(
+                "SELECT user_ns, setting_value FROM jarvis_user_settings "
+                "WHERE setting_key='push_subscriptions'"
+            )
+        except Exception:
+            return []
+        namespaces: List[str] = []
+        for row in rows:
+            try:
+                raw = row.get("setting_value")
+                value = json.loads(raw) if isinstance(raw, str) else raw
+                if isinstance(value, list) and value:
+                    namespaces.append(row.get("user_ns"))
+            except Exception:
+                continue
+        return [ns for ns in namespaces if isinstance(ns, str) and ns]
 
     def clear_all_user_data(self, user):
         counts: Dict[str, int] = {}

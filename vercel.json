@@ -53,6 +53,12 @@
     }
   ],
   "regions": ["bom1"],
+  "crons": [
+    {
+      "path": "/api/notifications/scheduled-check-due",
+      "schedule": "0 2 * * *"
+    }
+  ],
   "functions": {
     "api/index.py": {
       "maxDuration": 10

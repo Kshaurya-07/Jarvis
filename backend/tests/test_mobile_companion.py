@@ -57,11 +57,11 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v17: Piece 17 streaming chat + trace panel —
+    # Caches app shell (v18: Piece 18 scheduled background due checks —
     # bump on each shell change so the new shell reaches users
     # instead of the old cached one).
-    assert "jarvis-mobile-v17" in sw_code
-    assert "jarvis-mobile-v16" not in sw_code
+    assert "jarvis-mobile-v18" in sw_code
+    assert "jarvis-mobile-v17" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -155,8 +155,9 @@ def test_mobile_notifications_settings_section(client):
     ):
         assert f'id="{el_id}"' in html
 
-    # Honest subtext: no wake-the-device claim.
-    assert "cannot wake your device on its own yet" in html
+    # Piece 18: honest subtext — a scheduled check runs even while closed.
+    assert "A scheduled check runs every 20 minutes" in html
+    assert "even when Jarvis is closed" in html
     # Piece 15: briefing notifications are off by default, manual send only.
     assert "Off by default" in html
     assert "Send today's briefing" in html

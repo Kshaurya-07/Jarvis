@@ -717,3 +717,251 @@ def test_send_briefing_prunes_dead_subscription(client, cloud, vapid, monkeypatc
     assert res.json()["pruned"] == 1
     assert pn.list_subscriptions(USER_A) == []
     assert pn.last_briefing_sent_date(USER_A) is None
+
+
+# --- Piece 18: scheduled background due checks ---
+
+@pytest.fixture
+def cron_secret(monkeypatch):
+    """A runtime-generated cron token (never a literal that looks like a
+    real credential), installed as JARVIS_CRON_SECRET only."""
+    import secrets
+
+    token = secrets.token_urlsafe(32)
+    monkeypatch.setattr(settings, "JARVIS_CRON_SECRET", token)
+    monkeypatch.setattr(settings, "CRON_SECRET", None)
+    return token
+
+
+def _scheduled(client, token=None, method="post"):
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    call = client.get if method == "get" else client.post
+    return call("/api/notifications/scheduled-check-due", headers=headers)
+
+
+def test_valid_cron_token_matches_either_secret(monkeypatch):
+    import secrets
+
+    token_a = secrets.token_urlsafe(32)
+    token_b = secrets.token_urlsafe(32)
+    monkeypatch.setattr(settings, "CRON_SECRET", token_a)
+    monkeypatch.setattr(settings, "JARVIS_CRON_SECRET", token_b)
+    assert pn.valid_cron_token(token_a) is True
+    assert pn.valid_cron_token(token_b) is True
+    assert pn.valid_cron_token("wrong-token") is False
+    assert pn.valid_cron_token("") is False
+    assert pn.valid_cron_token(None) is False
+    # An empty-string secret is not a configured secret.
+    monkeypatch.setattr(settings, "CRON_SECRET", "")
+    monkeypatch.setattr(settings, "JARVIS_CRON_SECRET", "")
+    assert pn.valid_cron_token(token_a) is False
+    assert pn.valid_cron_token("") is False
+
+
+def test_namespace_identity_attrs():
+    from app.core.user_context import NamespaceIdentity
+
+    ident = NamespaceIdentity(namespace=USER_A.namespace,
+                              email="a@example.com", name="User A")
+    assert ident.namespace == USER_A.namespace
+    assert ident.email == "a@example.com"
+    assert ident.name == "User A"
+    assert ident.is_local_owner is False
+    assert NamespaceIdentity(namespace="local-owner").is_local_owner is True
+
+
+def test_scheduled_check_no_token_is_401(client, cloud, vapid, cron_secret):
+    assert _scheduled(client).status_code == 401
+    assert _scheduled(client, method="get").status_code == 401
+
+
+def test_scheduled_check_wrong_and_bare_token_is_401(client, cloud, vapid, cron_secret):
+    assert _scheduled(client, "wrong-token").status_code == 401
+    # Bearer only: a bare token with no scheme is not accepted.
+    res = client.post("/api/notifications/scheduled-check-due",
+                      headers={"Authorization": cron_secret})
+    assert res.status_code == 401
+
+
+def test_scheduled_check_valid_jarvis_secret_returns_counts_only(
+        client, cloud, vapid, cron_secret, monkeypatch):
+    _subscribe(client, USER_A)
+    _create_reminder(client, USER_A, "Dentist appointment secret-title",
+                     "2020-01-01T00:00")
+    calls = []
+    monkeypatch.setattr(pn, "send_push", lambda s, p: calls.append(p) or True)
+    res = _scheduled(client, cron_secret)
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert set(data) == {"status", "users_checked", "users_notified",
+                         "notified", "failed", "pruned"}
+    assert data == {"status": "ok", "users_checked": 1, "users_notified": 1,
+                    "notified": 1, "failed": 0, "pruned": 0}
+    assert len(calls) == 1
+    # Aggregate-only: no namespace, email, endpoint or reminder title
+    # anywhere in the response body.
+    for leaked in (USER_A.namespace, "a@example.com", GOOD_SUB["endpoint"],
+                   "Dentist appointment secret-title"):
+        assert leaked not in res.text
+    # GET works the same as POST (Vercel cron uses GET by default).
+    res_get = _scheduled(client, cron_secret, method="get")
+    assert res_get.status_code == 200
+    assert res_get.json()["notified"] == 0  # already notified above
+
+
+def test_scheduled_check_valid_vercel_cron_secret(client, cloud, vapid, monkeypatch):
+    import secrets
+
+    token = secrets.token_urlsafe(32)
+    monkeypatch.setattr(settings, "CRON_SECRET", token)
+    monkeypatch.setattr(settings, "JARVIS_CRON_SECRET", None)
+    res = _scheduled(client, token)
+    assert res.status_code == 200
+    assert res.json()["status"] == "ok"
+
+
+def test_scheduled_check_503_when_no_secret_configured(client, cloud, vapid, monkeypatch):
+    monkeypatch.setattr(settings, "CRON_SECRET", None)
+    monkeypatch.setattr(settings, "JARVIS_CRON_SECRET", None)
+    # Config check comes first: 503 even with no token, and even with
+    # a token-shaped header.
+    assert _scheduled(client).status_code == 503
+    assert _scheduled(client, "some-token").status_code == 503
+
+
+def test_scheduled_check_503_when_vapid_unset(client, cloud, cron_secret):
+    res = _scheduled(client, cron_secret)
+    assert res.status_code == 503
+
+
+def test_scheduled_sweep_notifies_once_then_check_due_is_empty(
+        client, cloud, vapid, cron_secret, monkeypatch):
+    _subscribe(client, USER_A)
+    past = _create_reminder(client, USER_A, "Past due", "2020-01-01T00:00")
+    calls = []
+    monkeypatch.setattr(pn, "send_push", lambda s, p: calls.append(p) or True)
+    res = _scheduled(client, cron_secret)
+    assert res.status_code == 200
+    assert res.json()["notified"] == 1
+    assert len(calls) == 1
+    # The per-user check afterwards notifies nothing: the once-only
+    # guard is shared across both paths.
+    res2 = client.post("/api/notifications/check-due", headers=_auth_headers(USER_A))
+    assert res2.status_code == 200
+    assert res2.json()["notified"] == []
+    assert len(calls) == 1
+
+
+def test_scheduled_sweep_after_check_due_notifies_nothing(
+        client, cloud, vapid, cron_secret, monkeypatch):
+    _subscribe(client, USER_B)
+    _create_reminder(client, USER_B, "Past due", "2020-01-01T00:00")
+    calls = []
+    monkeypatch.setattr(pn, "send_push", lambda s, p: calls.append(p) or True)
+    res = client.post("/api/notifications/check-due", headers=_auth_headers(USER_B))
+    assert res.status_code == 200
+    assert len(res.json()["notified"]) == 1
+    assert len(calls) == 1
+    res2 = _scheduled(client, cron_secret)
+    assert res2.status_code == 200
+    assert res2.json() == {"status": "ok", "users_checked": 1,
+                           "users_notified": 0, "notified": 0,
+                           "failed": 0, "pruned": 0}
+    assert len(calls) == 1
+
+
+def test_list_push_subscribed_namespaces_file_backend(client, cloud, vapid):
+    from app.core.user_context import LOCAL_OWNER
+
+    store = get_user_store()
+    assert store.list_push_subscribed_namespaces() == []
+    _subscribe(client, USER_A)
+    namespaces = store.list_push_subscribed_namespaces()
+    assert USER_A.namespace in namespaces
+    assert USER_B.namespace not in namespaces  # never subscribed
+    # The local owner is included when it has subscriptions.
+    pn.add_subscription(LOCAL_OWNER, GOOD_SUB)
+    assert "local-owner" in store.list_push_subscribed_namespaces()
+    pn.remove_all_subscriptions(LOCAL_OWNER)
+    assert "local-owner" not in store.list_push_subscribed_namespaces()
+    # After deleting A's subscriptions it disappears too.
+    res = client.delete("/api/notifications/subscriptions",
+                        headers=_auth_headers(USER_A))
+    assert res.status_code == 200
+    assert store.list_push_subscribed_namespaces() == []
+    # A malformed settings file is skipped, never raised.
+    broken = settings.DATA_DIR / "users" / "user_broken" / "settings.json"
+    broken.parent.mkdir(parents=True, exist_ok=True)
+    broken.write_text("{not json", encoding="utf-8")
+    assert store.list_push_subscribed_namespaces() == []
+
+
+def test_sweep_skips_unsubscribed_users(client, cloud, vapid, cron_secret, monkeypatch):
+    _create_reminder(client, USER_B, "Past due, no subscription", "2020-01-01T00:00")
+    calls = []
+    monkeypatch.setattr(pn, "send_push", lambda s, p: calls.append(p) or True)
+    res = _scheduled(client, cron_secret)
+    assert res.status_code == 200
+    assert res.json() == {"status": "ok", "users_checked": 0,
+                          "users_notified": 0, "notified": 0,
+                          "failed": 0, "pruned": 0}
+    assert calls == []
+
+
+def test_sweep_per_user_failure_counts_and_continues(
+        client, cloud, vapid, cron_secret, monkeypatch):
+    _subscribe(client, USER_A)
+    _subscribe(client, USER_B)
+    _create_reminder(client, USER_A, "Past due A", "2020-01-01T00:00")
+    _create_reminder(client, USER_B, "Past due B", "2020-01-01T00:00")
+    calls = []
+    monkeypatch.setattr(pn, "send_push", lambda s, p: calls.append(p) or True)
+    original_check = pn.check_due_reminders
+
+    def flaky_check(user):
+        if user.namespace == USER_A.namespace:
+            raise RuntimeError("boom for one user")
+        return original_check(user)
+
+    monkeypatch.setattr(pn, "check_due_reminders", flaky_check)
+    res = _scheduled(client, cron_secret)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["users_checked"] == 2
+    assert data["users_notified"] == 1  # B still notified
+    assert data["notified"] == 1
+    assert data["failed"] == 1  # A's failure counted, sweep continued
+    assert len(calls) == 1
+
+
+def test_list_push_subscribed_namespaces_base_raises():
+    from app.core.store import UserStore
+
+    with pytest.raises(NotImplementedError):
+        UserStore().list_push_subscribed_namespaces()
+
+
+def test_postgres_list_push_subscribed_namespaces_parses_and_skips_bad_rows(monkeypatch):
+    from app.core.store import PostgresUserStore
+
+    store = PostgresUserStore("postgresql://dummy/dummy")
+    monkeypatch.setattr(store, "_fetch", lambda sql: [
+        {"user_ns": "user_abc",
+         "setting_value": '[{"endpoint": "https://push.example.com/x"}]'},
+        {"user_ns": "user_bad", "setting_value": "not-json{"},
+        {"user_ns": "user_empty", "setting_value": "[]"},
+        {"user_ns": "user_null", "setting_value": "null"},
+    ])
+    assert store.list_push_subscribed_namespaces() == ["user_abc"]
+
+
+def test_postgres_list_push_subscribed_namespaces_db_error_returns_empty(monkeypatch):
+    from app.core.store import PostgresUserStore
+
+    store = PostgresUserStore("postgresql://dummy/dummy")
+
+    def _boom(sql):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(store, "_fetch", _boom)
+    assert store.list_push_subscribed_namespaces() == []
