@@ -201,6 +201,15 @@
               </div>
             </div>
 
+            <!-- Piece 16: wake-word indicator — shown ONLY while
+                 wake-word listening is actually running. Visually
+                 distinct from active recording (muted pill, no pulse):
+                 waiting for "Hey Jarvis" is not recording. -->
+            <div id="wake-word-indicator" class="wake-word-indicator" style="display: none;" role="status">
+              <span class="wake-word-dot" aria-hidden="true"></span>
+              <span>Listening for “Hey Jarvis”…</span>
+            </div>
+
             <!-- Main Chat & Assistant Response Area -->
             <main id="chat-stream" class="chat-stream" role="log" aria-live="polite">
               <div id="chat-wordmark" class="chat-wordmark" aria-hidden="true">JARVIS</div>
@@ -632,6 +641,18 @@
                   <span class="toggle-label">Speak assistant replies aloud (TTS)</span>
                 </label>
                 <p class="settings-subtext">Speech recognition runs on-device using your browser's Web Speech API. Raw audio is never sent to the server or Gemini.</p>
+                <!-- Piece 16: wake word "Hey Jarvis" (Phase 1). Opt-in,
+                     off by default. Listening uses the browser's speech
+                     recognition and starts voice input when it hears
+                     "Hey Jarvis" — nothing is recorded or sent anywhere
+                     while listening. Works in Chrome while this tab is
+                     open; it is not a background service. -->
+                <label class="setting-toggle" style="margin-top:0.75rem;">
+                  <input type="checkbox" id="wake-word-toggle">
+                  <span class="toggle-label">Listen for “Hey Jarvis” (wake word)</span>
+                </label>
+                <p id="wake-word-status" class="key-status">Wake word is off.</p>
+                <p class="settings-subtext">Off by default. When on, this tab listens for “Hey Jarvis” using your browser's speech recognition and starts voice input when it hears it. Nothing is recorded or sent anywhere while listening — only your spoken command after “Hey Jarvis” goes through the normal chat flow. Works in Chrome while this tab is open; it is not a background service.</p>
               </section>
 
               <section class="settings-section">

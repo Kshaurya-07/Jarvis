@@ -57,11 +57,11 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v15: Piece 15 briefing notifications — bump on each
+    # Caches app shell (v16: Piece 16 wake word — bump on each
     # shell change so the new shell reaches users instead of the old
     # cached one).
-    assert "jarvis-mobile-v15" in sw_code
-    assert "jarvis-mobile-v14" not in sw_code
+    assert "jarvis-mobile-v16" in sw_code
+    assert "jarvis-mobile-v15" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -1539,3 +1539,122 @@ def test_mobile_companion_piece14_replay_and_speech_progress(client):
     # No new keyframes: progress is a thin bar, not motion.
     assert css.count("@keyframes presence-") == 6
 
+
+def test_mobile_companion_piece16_wake_word_settings(client):
+    """Verify the Piece 16 wake-word setting: opt-in, OFF by default,
+    honest state line, and honest copy — listening uses the browser's
+    speech recognition, nothing is recorded or sent while listening,
+    and it is not a background service."""
+    res = client.get("/mobile/")
+    assert res.status_code == 200
+    html = res.text
+
+    assert 'id="wake-word-toggle"' in html
+    assert 'id="wake-word-status"' in html
+    assert 'id="wake-word-indicator"' in html
+    assert "Listen for “Hey Jarvis” (wake word)" in html
+    assert "Listening for “Hey Jarvis”…" in html
+    # OFF by default: the toggle carries no checked attribute, and the
+    # status line says so in plain words.
+    toggle_html = html.split('id="wake-word-toggle"')[1].split(">")[0]
+    assert "checked" not in toggle_html
+    assert "Wake word is off." in html
+    # Honest scope, in the settings copy itself.
+    assert "using your browser's speech recognition" in html
+    assert "Nothing is recorded or sent anywhere while listening" in html
+    assert "only your spoken command after “Hey Jarvis” goes through the normal chat flow" in html
+    assert "not a background service" in html
+    assert "while this tab is open" in html
+    # The toggle lives in the Voice & Audio settings section, next to TTS.
+    assert html.index('id="tts-toggle"') < html.index('id="wake-word-toggle"')
+    # The indicator lives in the Chat view, under the presence strip.
+    assert html.index('id="companion-presence"') < html.index('id="wake-word-indicator"')
+    assert html.index('id="wake-word-indicator"') < html.index('id="chat-stream"')
+    # No on-device processing claim for the wake word, and no fake
+    # always-on / background claim anywhere in the served HTML.
+    assert "on-device keyword" not in html
+    assert "always listening" not in html.lower()
+
+
+def test_mobile_companion_piece16_wake_word_js(client):
+    """Verify the Piece 16 wake-word wiring in app.js: continuous
+    SpeechRecognition, a real transcript match (never a timer), the
+    toggle as the only way listening starts, a restart loop with
+    backoff for Chrome's self-stopping recognition, honest failure
+    states, and the handoff to normal voice recording on detection."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    # Phrase + real transcript match (case-insensitive, punctuation
+    # tolerant, "hey jarvis" and the bare word "jarvis").
+    assert 'WAKE_WORD_PHRASE = "hey jarvis"' in js
+    assert "wakeWordHeard" in js
+    assert "toLowerCase()" in js
+    assert '" jarvis "' in js
+    # Never a timer trigger: the only detection path is the match
+    # function called from recognition onresult.
+    assert "wakeWordHeard(transcript)" in js
+    assert "recognition.onresult" in js
+    # Continuous listening while the toggle is on.
+    assert "recognition.continuous = true" in js
+    assert "recognition.interimResults = true" in js
+    # The toggle is the only start path: listening starts only when the
+    # user enables it, and the start is guarded on that intent.
+    assert "wakeWordEnabled" in js
+    assert "setWakeWordEnabled" in js
+    assert "wakeWordToggle" in js
+    assert 'addEventListener("change"' in js
+    assert "if (!wakeWordEnabled" in js
+    # Detection hands off to the normal voice flow (same as tapping the
+    # voice button): the avatar's real "listening" state comes from
+    # startVoiceRecording, not from a wake-word invention.
+    assert "onWakeWordDetected" in js
+    assert "stopWakeWordListening();" in js
+    assert "startVoiceRecording();" in js
+    # Restart loop with backoff for Chrome stopping recognition by
+    # itself; repeated failures stop honestly instead of pretending.
+    assert "scheduleWakeWordRestart" in js
+    assert "WAKE_WORD_RESTART_BASE_MS" in js
+    assert "WAKE_WORD_RESTART_MAX_MS" in js
+    assert "WAKE_WORD_MAX_FAILURES" in js
+    assert "Wake-word listening stopped after repeated errors" in js
+    assert "turn it on again to retry" in js
+    # Denied microphone: stop for real, uncheck the toggle, say so —
+    # never silently retry a denied permission.
+    assert '"not-allowed"' in js
+    assert '"service-not-allowed"' in js
+    assert "Microphone access was denied" in js
+    # Stopping releases the microphone and clears the indicator.
+    assert "recognition.stop()" in js
+    assert "updateWakeWordIndicator" in js
+    assert "wakeWordListening" in js
+    # Push-to-talk and wake-word share the one recogniser: recording
+    # pauses wake-word listening, and stopping resumes it when on.
+    assert "if (wakeWordListening) stopWakeWordListening();" in js
+    assert "if (wakeWordEnabled && !wakeWordListening) startWakeWordListening();" in js
+    # Honest states, not invented ones: no new avatar state, and the
+    # indicator is driven by the real listening flag only.
+    assert "wakeWordListening ? " in js
+    assert "Listening for “Hey Jarvis”…" in js
+    assert "Wake word is off." in js
+
+
+def test_mobile_companion_piece16_wake_word_css(client):
+    """Verify the Piece 16 wake-word indicator styles: a muted,
+    static pill — visually distinct from the recording banner's
+    pulsing red, because waiting for the wake word is not recording."""
+    res = client.get("/mobile/style.css")
+    assert res.status_code == 200
+    css = res.text
+
+    assert ".wake-word-indicator" in css
+    assert ".wake-word-dot" in css
+    indicator_block = css.split(".wake-word-indicator")[1].split("}")[0]
+    assert "var(--text-muted)" in indicator_block
+    # Static by design: no pulse animation on the waiting indicator.
+    assert "animation" not in indicator_block
+    assert "animation" not in css.split(".wake-word-dot")[1].split("}")[0]
+    # The recording banner keeps its own distinct pulsing style.
+    assert ".recording-banner" in css
+    assert "pulse" in css

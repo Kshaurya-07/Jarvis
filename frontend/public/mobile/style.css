@@ -891,6 +891,30 @@ textarea.settings-input {
   cursor: pointer;
 }
 
+/* Wake-word indicator (Piece 16): shown ONLY while wake-word
+   listening is actually running. Muted and static — waiting for
+   "Hey Jarvis" is not active recording, so it never uses the
+   recording banner's pulsing style or colours. */
+.wake-word-indicator {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px 8px;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  text-align: center;
+  flex: none;
+}
+
+.wake-word-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex: none;
+}
+
 /* Companion presence (Piece 5 + 6 + 7 + 9 + 13): a living avatar in the Chat view.
    Pure CSS/SVG — no images. The avatar evolves the header .logo-orb
    motif (same radial gradient). Its state comes from a data-state

@@ -2408,6 +2408,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function startVoiceRecording() {
     if (!SpeechRecognition) return;
+    // Piece 16: push-to-talk and wake-word listening share the one
+    // SpeechRecognition — pause wake-word listening while the user
+    // records, so the two never fight over the microphone.
+    if (wakeWordListening) stopWakeWordListening();
     try {
       recognitionInstance = new SpeechRecognition();
       recognitionInstance.lang = "en-US";
@@ -2456,12 +2460,211 @@ document.addEventListener("DOMContentLoaded", () => {
       try { recognitionInstance.stop(); } catch (e) {}
       recognitionInstance = null;
     }
+    // Piece 16: resume wake-word listening now that recording is over,
+    // if the user still has it on.
+    if (wakeWordEnabled && !wakeWordListening) startWakeWordListening();
   }
 
   function cancelVoiceRecording() {
     stopVoiceRecording();
     commandInput.value = "";
     commandInput.style.height = "auto";
+  }
+
+  // --- Wake word "Hey Jarvis" (Piece 16, Phase 1) ---
+  // Browser SpeechRecognition only — no keyword-spotting model, no
+  // external service, no audio sent anywhere. The toggle is opt-in and
+  // OFF by default: wake-word listening never starts without the user
+  // explicitly turning it on, and it stops the moment the toggle goes
+  // off (the microphone is released) or this tab closes. Listening uses
+  // the browser's speech recognition (Chrome, in practice) — this is
+  // NOT on-device keyword spotting and NOT a background service: it
+  // works only while this tab is open and the toggle is on.
+  const wakeWordToggle = document.getElementById("wake-word-toggle");
+  const wakeWordStatusEl = document.getElementById("wake-word-status");
+  const wakeWordIndicatorEl = document.getElementById("wake-word-indicator");
+  // wakeWordEnabled is the user's intent (toggle on); wakeWordListening
+  // is the real state (a recognition instance is actually running).
+  // The two differ while starting, while paused for push-to-talk, and
+  // after repeated failures — the status line always shows the real one.
+  let wakeWordEnabled = false;
+  let wakeWordListening = false;
+  let wakeWordRecognition = null;
+  let wakeWordRestartTimer = null;
+  let wakeWordFailures = 0;
+  const WAKE_WORD_PHRASE = "hey jarvis";
+  const WAKE_WORD_MAX_FAILURES = 3;
+  const WAKE_WORD_RESTART_BASE_MS = 500;
+  const WAKE_WORD_RESTART_MAX_MS = 5000;
+
+  function wakeWordHeard(transcript) {
+    // Real transcript match only — never a timer or a fake trigger.
+    // Case-insensitive; "hey jarvis", and the bare word "jarvis" also
+    // wakes it (the common variant without "hey"). Punctuation and
+    // extra spacing are ignored so "Hey, Jarvis!" still matches.
+    const text = " " + String(transcript || "").toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim() + " ";
+    return text.includes(" " + WAKE_WORD_PHRASE + " ") || text.includes(" jarvis ");
+  }
+
+  function setWakeWordStatus(msg) {
+    if (wakeWordStatusEl) wakeWordStatusEl.textContent = msg || "";
+  }
+
+  function updateWakeWordIndicator() {
+    // The indicator shows ONLY while recognition is actually running —
+    // never while the toggle is on but listening has stopped. It is
+    // visually distinct from active recording (muted pill, no pulsing
+    // ring): waiting for the wake word is not the same as recording.
+    if (wakeWordIndicatorEl) {
+      wakeWordIndicatorEl.style.display = wakeWordListening ? "" : "none";
+    }
+  }
+
+  function scheduleWakeWordRestart() {
+    if (!wakeWordEnabled || wakeWordRestartTimer) return;
+    // Small backoff that grows with consecutive failures, capped —
+    // Chrome can stop continuous recognition by itself after silence
+    // or an error, so restart while the toggle is on, but never spin.
+    const delay = Math.min(
+      WAKE_WORD_RESTART_BASE_MS * Math.pow(2, Math.max(0, wakeWordFailures - 1)),
+      WAKE_WORD_RESTART_MAX_MS
+    );
+    setWakeWordStatus("Wake-word listening paused — restarting…");
+    wakeWordRestartTimer = setTimeout(() => {
+      wakeWordRestartTimer = null;
+      if (wakeWordEnabled && !isRecording) startWakeWordListening();
+    }, delay);
+  }
+
+  function stopWakeWordListening() {
+    if (wakeWordRestartTimer) {
+      clearTimeout(wakeWordRestartTimer);
+      wakeWordRestartTimer = null;
+    }
+    const recognition = wakeWordRecognition;
+    // Clear first: the recognition's own onend must see that this
+    // instance is no longer current, so it never restarts after a stop.
+    wakeWordRecognition = null;
+    wakeWordListening = false;
+    updateWakeWordIndicator();
+    if (recognition) {
+      try { recognition.stop(); } catch (e) {}
+    }
+  }
+
+  function startWakeWordListening() {
+    if (!wakeWordEnabled || wakeWordListening || isRecording) return;
+    if (!SpeechRecognition) {
+      setWakeWordStatus("Voice recognition is not supported in this browser — try Chrome.");
+      return;
+    }
+    try {
+      const recognition = new SpeechRecognition();
+      recognition.lang = "en-US";
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
+      wakeWordRecognition = recognition;
+
+      recognition.onstart = () => {
+        wakeWordListening = true;
+        wakeWordFailures = 0;
+        setWakeWordStatus("Listening for “Hey Jarvis”…");
+        updateWakeWordIndicator();
+      };
+
+      recognition.onresult = (event) => {
+        let transcript = "";
+        for (let i = event.resultIndex; i < event.results.length; ++i) {
+          transcript += event.results[i][0].transcript;
+        }
+        if (wakeWordHeard(transcript)) {
+          onWakeWordDetected();
+        }
+      };
+
+      recognition.onerror = (event) => {
+        // "not-allowed" / "service-not-allowed": the user denied the
+        // microphone (or the browser blocked it) — stop for real and
+        // say so; never silently retry a denied permission.
+        if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+          wakeWordEnabled = false;
+          if (wakeWordToggle) wakeWordToggle.checked = false;
+          stopWakeWordListening();
+          setWakeWordStatus("Microphone access was denied — allow the microphone for this site in your browser settings, then turn the wake word on again.");
+          return;
+        }
+        // Other errors (no-speech, network, audio-capture, aborted)
+        // end this recognition run; onend below restarts it while the
+        // toggle is on, with backoff, until repeated failures stop it.
+        wakeWordFailures += 1;
+      };
+
+      recognition.onend = () => {
+        // onend also fires after a clean stop() — only restart when the
+        // toggle is still on and this instance is still the current one.
+        if (wakeWordRecognition !== recognition) return;
+        wakeWordRecognition = null;
+        wakeWordListening = false;
+        updateWakeWordIndicator();
+        if (!wakeWordEnabled || isRecording) return;
+        if (wakeWordFailures >= WAKE_WORD_MAX_FAILURES) {
+          wakeWordEnabled = false;
+          if (wakeWordToggle) wakeWordToggle.checked = false;
+          setWakeWordStatus("Wake-word listening stopped after repeated errors — turn it on again to retry.");
+          return;
+        }
+        scheduleWakeWordRestart();
+      };
+
+      recognition.start();
+    } catch (e) {
+      console.warn("Wake-word recognition start failed:", e);
+      wakeWordRecognition = null;
+      wakeWordListening = false;
+      updateWakeWordIndicator();
+      scheduleWakeWordRestart();
+    }
+  }
+
+  function onWakeWordDetected() {
+    // A real transcript match: stop wake-word listening, then start
+    // the normal voice interaction — exactly as if the user had tapped
+    // the voice button. The avatar switches to the real "listening"
+    // state via startVoiceRecording (isRecording), not via a fake cue.
+    stopWakeWordListening();
+    startVoiceRecording();
+  }
+
+  function setWakeWordEnabled(enabled) {
+    wakeWordEnabled = enabled;
+    if (enabled) {
+      if (!SpeechRecognition) {
+        wakeWordEnabled = false;
+        if (wakeWordToggle) wakeWordToggle.checked = false;
+        setWakeWordStatus("Voice recognition is not supported in this browser — try Chrome.");
+        return;
+      }
+      if (isRecording) {
+        setWakeWordStatus("Wake word will start when this recording stops.");
+        return;
+      }
+      setWakeWordStatus("Starting wake-word listening…");
+      startWakeWordListening();
+    } else {
+      stopWakeWordListening();
+      setWakeWordStatus("Wake word is off.");
+    }
+  }
+
+  if (wakeWordToggle) {
+    wakeWordToggle.addEventListener("change", () => setWakeWordEnabled(wakeWordToggle.checked));
+  }
+  // Initial state: OFF by default; if the browser has no speech
+  // recognition at all, say so up front instead of offering a dead toggle.
+  if (!SpeechRecognition) {
+    if (wakeWordToggle) wakeWordToggle.disabled = true;
+    setWakeWordStatus("Voice recognition is not supported in this browser — try Chrome.");
   }
 
   function cleanSpeechText(text) {
