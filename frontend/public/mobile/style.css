@@ -784,6 +784,76 @@ textarea.settings-input {
   background-color: var(--accent-hover);
 }
 
+/* Piece 14 (Replay + per-word speech progress): the operation bar wraps
+   so the thin progress row sits under the label/actions while speaking,
+   and the Replay button on the last assistant message is a quiet ghost
+   button in the message header — visible only when there is a reply to
+   replay, never a dead button. */
+.active-operation-bar {
+  flex-wrap: wrap;
+}
+
+.speech-progress {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.speech-progress-track {
+  flex: 1;
+  min-width: 0;
+  height: 3px;
+  background-color: rgba(77, 107, 255, 0.25);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.speech-progress-fill {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background-color: var(--accent);
+  border-radius: 999px;
+  transition: width 0.2s linear;
+}
+
+.speech-progress-text {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.replay-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  min-height: 24px;
+  background-color: transparent;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-medium);
+  border-radius: var(--radius-sm);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.replay-btn:hover {
+  background-color: var(--surface-2);
+  color: var(--text-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* The progress fill moves only in small steps per spoken word, and
+     never animates under reduced motion. */
+  .speech-progress-fill {
+    transition: none;
+  }
+}
+
 /* Recording Banner */
 .recording-banner {
   display: flex;

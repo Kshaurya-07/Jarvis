@@ -57,11 +57,11 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v13: Piece 13 pause — bump on each
+    # Caches app shell (v14: Piece 14 replay + speech progress — bump on each
     # shell change so the new shell reaches users instead of the old
     # cached one).
-    assert "jarvis-mobile-v13" in sw_code
-    assert "jarvis-mobile-v12" not in sw_code
+    assert "jarvis-mobile-v14" in sw_code
+    assert "jarvis-mobile-v13" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -1364,3 +1364,165 @@ def test_mobile_companion_piece13_pause_spoken_reply(client):
     assert ".presence-ring" in reduced
     assert ".presence-core" in reduced
     assert ".presence-orbit" in reduced
+
+
+def test_mobile_companion_piece14_replay_and_speech_progress(client):
+    """Verify Piece 14 (Replay + per-word progress for spoken replies):
+    Replay re-speaks the most recent assistant reply — the SAME text
+    already shown in the chat, never invented — and is offered only when
+    there is a reply to replay, it cleans to something speakable, TTS is
+    on, and speechSynthesis is available; otherwise the button stays
+    hidden, never a dead button. While a reply is spoken, progress comes
+    ONLY from real onboundary charIndex values (charIndex / total cleaned
+    characters) as a thin bar + percentage; if the browser never fires
+    onboundary, no progress is shown — never faked from a timer. Any
+    remaining-time figure is an estimate from the observed speaking rate
+    and is always labelled approximate ("~") — never a precise
+    countdown. Progress resets on end / error / stop / new send, and a
+    stale (cancelled) utterance's late events cannot move or clear the
+    current utterance's progress. All Piece 13 behaviour (Pause/Resume,
+    Stop, avatar states) is untouched."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    # Replay state: the most recent assistant reply + the message element
+    # it lives in, and the progress bookkeeping for the utterance being
+    # spoken (total cleaned chars, onstart clock, sequence token).
+    assert "let lastReplayableReplyText = null;" in js
+    assert "let lastAssistantMessageEl = null;" in js
+    assert "let speechProgressTotal = 0;" in js
+    assert "let speechProgressStartMs = 0;" in js
+    assert "let speechUtteranceSeq = 0;" in js
+    assert "let speechProgressCurrentSeq = 0;" in js
+
+    # Replay entry points.
+    assert "function replayAvailable()" in js
+    assert "function refreshReplayButton()" in js
+    assert "function markReplayableReply(text)" in js
+    assert "function replayLastReply()" in js
+    # The gate: a reply exists, it cleans to something speakable, TTS
+    # is on, and the browser has the speech API.
+    gate_fn = js.split("function replayAvailable()")[1].split("function refreshReplayButton()")[0]
+    assert "lastReplayableReplyText" in gate_fn
+    assert "cleanSpeechText(lastReplayableReplyText)" in gate_fn
+    assert "ttsToggle.checked" in gate_fn
+    assert '"speechSynthesis" in window' in gate_fn
+    # Only one Replay in the stream: shown on the message holding the
+    # most recent reply, hidden everywhere else.
+    refresh_fn = js.split("function refreshReplayButton()")[1].split("function markReplayableReply(text)")[0]
+    assert 'querySelectorAll(".replay-btn")' in refresh_fn
+    assert "host === lastAssistantMessageEl" in refresh_fn
+    # Toggling TTS refreshes the button — it appears/disappears with
+    # the toggle, never stale.
+    assert 'ttsToggle.addEventListener("change", refreshReplayButton)' in js
+    # Replay speaks the stored reply text itself — it fetches no new
+    # reply and invents no text. A held pause ends first; speakResponse
+    # cancels any speech still in flight, exactly as a new turn does.
+    replay_fn = js.split("function replayLastReply()")[1].split("function resetSpeechProgress()")[0]
+    assert "if (!replayAvailable()) return;" in replay_fn
+    assert "if (presencePaused) clearPausedState();" in replay_fn
+    assert "speakResponse(lastReplayableReplyText);" in replay_fn
+    assert "data.reply" not in replay_fn
+    # The replayable reply is set from the live chat reply only — error
+    # / stop messages never become the replay target.
+    send_fn = js.split("async function handleSendCommand()")[1].split("function setOperationActive(active)")[0]
+    assert "markReplayableReply(data.reply);" in send_fn
+    assert send_fn.index("markReplayableReply(data.reply);") > send_fn.index('appendMessage("assistant", data.reply')
+    # Every assistant message carries a hidden Replay button; only the
+    # most recent reply's is ever shown.
+    assert 'class="replay-btn"' in js
+    assert ">Replay<" in js
+    assert '"Hear the last reply again"' in js
+    assert 'replayBtn.addEventListener("click", replayLastReply)' in js
+    assert 'sender === "assistant"' in js.split('const replayBtnHtml')[1].split("msgEl.innerHTML")[0]
+    # A new send and a Stop both clear in-flight speech progress, so no
+    # stale fraction lingers into the next reply.
+    assert "resetSpeechProgress();" in send_fn
+    stop_fn = js.split('stopBtn.addEventListener("click"')[1].split("// --- Chat Message Rendering ---")[0]
+    assert "resetSpeechProgress();" in stop_fn
+
+    # Progress: reset + update entry points, driven only by onboundary.
+    assert "function resetSpeechProgress()" in js
+    assert "function updateSpeechProgress(charIndex, seq)" in js
+    update_fn = js.split("function updateSpeechProgress(charIndex, seq)")[1].split("if (ttsToggle)")[0]
+    assert "charIndex / speechProgressTotal" in update_fn
+    assert "Math.round(fraction * 100)" in update_fn
+    # Stale utterances and non-numeric indexes are ignored; the bar
+    # appears only after a real boundary (display set inside the update,
+    # never anywhere else in the progress wiring).
+    assert "if (seq !== speechProgressCurrentSeq) return;" in update_fn
+    assert 'typeof charIndex !== "number"' in update_fn
+    assert 'speechProgressEl.style.display = "";' in update_fn
+    assert "never a fake one" in update_fn
+    # No timer-based progress anywhere in the progress wiring: no
+    # setInterval / setTimeout inventing a fraction.
+    assert "setInterval" not in update_fn
+    assert "setTimeout" not in update_fn
+    # Remaining time is an estimate from the observed rate, gated on
+    # enough of the reply having been heard, and always "~"-labelled.
+    assert "elapsedSec * (1 - fraction) / fraction" in update_fn
+    assert 'fraction >= 0.05' in update_fn
+    assert '" · ~" + remainingSec + "s left"' in update_fn
+    assert "precise countdown" in update_fn
+    # The remaining-time clock starts when the voice actually begins
+    # (onstart), never when speak() was called.
+    speak_fn = js.split("function speakResponse(text)")[1].split("// --- Motion engine")[0]
+    assert "speechProgressStartMs = Date.now();" in speak_fn
+    assert speak_fn.index("speechProgressStartMs = Date.now();") > speak_fn.index("utterance.onstart")
+    # A fresh utterance gets fresh progress + a new sequence token; the
+    # total is the cleaned text actually spoken.
+    assert "const seq = ++speechUtteranceSeq;" in speak_fn
+    assert "speechProgressCurrentSeq = seq;" in speak_fn
+    assert "resetSpeechProgress();" in speak_fn
+    assert "speechProgressTotal = cleanText.length;" in speak_fn
+    # onboundary feeds the real charIndex into the progress update (and
+    # only word boundaries — the per-word pulse is unchanged).
+    assert 'if (event && event.name === "word")' in speak_fn
+    assert "updateSpeechProgress(event.charIndex, seq)" in speak_fn
+    assert 'typeof event.charIndex === "number"' in speak_fn
+    # onend / onerror clear the progress of the current utterance only —
+    # a stale utterance's late events cannot clear the new one's.
+    assert speak_fn.count("if (seq === speechProgressCurrentSeq) resetSpeechProgress();") == 2
+
+    # Served HTML: the progress row lives in the operation bar (visible
+    # while speaking, never blocking input or messages), with honest
+    # progressbar semantics; the Replay button is built by the JS.
+    html_res = client.get("/mobile/")
+    assert html_res.status_code == 200
+    html = html_res.text
+    assert 'id="speech-progress"' in html
+    assert 'id="speech-progress-fill"' in html
+    assert 'id="speech-progress-text"' in html
+    assert 'role="progressbar"' in html
+    assert 'aria-label="Spoken reply progress"' in html
+    bar_html = html.split('id="active-operation-bar"')[1].split('id="recording-banner"')[0]
+    assert 'id="speech-progress"' in bar_html
+    assert 'id="pause-btn"' in bar_html
+    assert 'id="resume-btn"' in bar_html
+    assert 'id="stop-btn"' in bar_html
+
+    # CSS: progress row + fill + text in the design system, the Replay
+    # ghost button, and reduced-motion switching the fill's movement off.
+    css_res = client.get("/mobile/style.css")
+    assert css_res.status_code == 200
+    css = css_res.text
+    assert ".speech-progress" in css
+    assert ".speech-progress-track" in css
+    assert ".speech-progress-fill" in css
+    assert ".speech-progress-text" in css
+    assert ".replay-btn" in css
+    assert ".active-operation-bar" in css
+    assert "flex-wrap: wrap" in css
+    assert "var(--accent)" in css.split(".speech-progress-fill")[1].split("}")[0]
+    assert "var(--text-secondary)" in css.split(".speech-progress-text")[1].split("}")[0]
+    assert "var(--text-primary)" in css.split(".replay-btn:hover")[1].split("}")[0]
+    # Reduced motion: the fill never animates.
+    reduced_blocks = css.split("prefers-reduced-motion")
+    assert any(
+        ".speech-progress-fill" in block and "transition: none" in block
+        for block in reduced_blocks[1:]
+    )
+    # No new keyframes: progress is a thin bar, not motion.
+    assert css.count("@keyframes presence-") == 6
+

@@ -145,6 +145,15 @@
                   <span>Stop</span>
                 </button>
               </span>
+              <!-- Piece 14: per-word speech progress — a thin bar + percentage
+                   (plus an approximate "~Ns left" estimate) driven ONLY by real
+                   onboundary charIndex values. Hidden until the first word
+                   boundary arrives; browsers that never fire onboundary show
+                   no progress at all, by design. -->
+              <div id="speech-progress" class="speech-progress" style="display: none;" role="progressbar" aria-label="Spoken reply progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <span class="speech-progress-track"><span id="speech-progress-fill" class="speech-progress-fill"></span></span>
+                <span id="speech-progress-text" class="speech-progress-text"></span>
+              </div>
             </div>
 
             <!-- Speech Recording Indicator -->

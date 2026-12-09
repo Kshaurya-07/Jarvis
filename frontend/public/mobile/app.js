@@ -11,6 +11,9 @@ document.addEventListener("DOMContentLoaded", () => {
   const pauseBtn = document.getElementById("pause-btn");
   const resumeBtn = document.getElementById("resume-btn");
   const stopBtn = document.getElementById("stop-btn");
+  const speechProgressEl = document.getElementById("speech-progress");
+  const speechProgressFill = document.getElementById("speech-progress-fill");
+  const speechProgressText = document.getElementById("speech-progress-text");
   const recordingBanner = document.getElementById("recording-banner");
   const cancelVoiceBtn = document.getElementById("cancel-voice-btn");
   const chatStream = document.getElementById("chat-stream");
@@ -143,6 +146,23 @@ document.addEventListener("DOMContentLoaded", () => {
   let resumeWatchdogTimer = null;
   const PAUSE_VERIFY_MS = 200;
   const RESUME_WATCHDOG_MS = 500;
+  // Piece 14 (Replay + per-word progress): the most recent assistant
+  // reply that can be re-spoken, and the live progress of the utterance
+  // being spoken — both driven by real speech state only. Replay is
+  // offered only when there is a reply to replay, it cleans to something
+  // speakable, TTS is on, and the browser has speechSynthesis; otherwise
+  // the button stays hidden — never a dead button. Progress comes only
+  // from real onboundary charIndex values: fraction = charIndex / total
+  // cleaned characters. If the browser never fires onboundary, no
+  // progress is shown — never faked from a timer. speechUtteranceSeq is
+  // a token so a stale (cancelled) utterance's late events cannot move
+  // or clear the current utterance's progress.
+  let lastReplayableReplyText = null;
+  let lastAssistantMessageEl = null;
+  let speechProgressTotal = 0;
+  let speechProgressStartMs = 0;
+  let speechUtteranceSeq = 0;
+  let speechProgressCurrentSeq = 0;
   // Piece 9: null, or {kind:"reminder", reminderId, title} or
   // {kind:"push", title, body}. Set only from real events (see
   // setPresenceAttention); never invented.
@@ -352,6 +372,91 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   if (pauseBtn) pauseBtn.addEventListener("click", pauseSpeech);
   if (resumeBtn) resumeBtn.addEventListener("click", resumeSpeech);
+
+  // --- Replay + per-word speech progress (Piece 14) ---
+  function replayAvailable() {
+    // A reply to replay, speakable after cleaning, TTS on, and a speech
+    // API to speak it with. The reply itself is the text already shown
+    // in the chat — Replay never invents text.
+    return !!(lastReplayableReplyText
+      && cleanSpeechText(lastReplayableReplyText)
+      && ttsToggle && ttsToggle.checked
+      && "speechSynthesis" in window);
+  }
+  function refreshReplayButton() {
+    // One Replay button, on the message holding the most recent
+    // assistant reply. Every other assistant message's button stays
+    // hidden, so there is never more than one Replay in the stream.
+    if (!chatStream) return;
+    const show = replayAvailable();
+    chatStream.querySelectorAll(".replay-btn").forEach((btn) => {
+      const host = btn.closest(".assistant-message");
+      btn.style.display = (show && host && host === lastAssistantMessageEl) ? "" : "none";
+    });
+  }
+  function markReplayableReply(text) {
+    // The most recent assistant reply is the replayable one — even an
+    // empty one, which hides Replay (nothing speakable). Error / stop
+    // messages never call this, so they never become the replay target.
+    lastReplayableReplyText = text || null;
+    const all = chatStream ? chatStream.querySelectorAll(".assistant-message") : [];
+    lastAssistantMessageEl = all.length ? all[all.length - 1] : null;
+    refreshReplayButton();
+  }
+  function replayLastReply() {
+    if (!replayAvailable()) return;
+    // A replay is a fresh listen: a held pause ends first (its text is
+    // the same reply, or superseded by it) and speakResponse cancels
+    // any speech still in flight, exactly as a new turn does.
+    if (presencePaused) clearPausedState();
+    presenceDoneAfterSpeaking = true;
+    speakResponse(lastReplayableReplyText);
+  }
+  function resetSpeechProgress() {
+    // The progress display is gone: no bar, no percentage, no estimate.
+    // Called when an utterance starts (fresh progress), ends, errors,
+    // or is stopped — never left showing a stale fraction.
+    speechProgressTotal = 0;
+    speechProgressStartMs = 0;
+    if (speechProgressEl) {
+      speechProgressEl.style.display = "none";
+      speechProgressEl.setAttribute("aria-valuenow", "0");
+    }
+    if (speechProgressFill) speechProgressFill.style.width = "0%";
+    if (speechProgressText) speechProgressText.textContent = "";
+  }
+  function updateSpeechProgress(charIndex, seq) {
+    // Real onboundary data only: the fraction spoken so far is
+    // charIndex / total cleaned characters. A stale utterance's events
+    // (wrong token) and non-numeric indexes are ignored. The bar appears
+    // only after the first real boundary — a browser that never fires
+    // onboundary shows no progress at all, by design, never a fake one.
+    if (seq !== speechProgressCurrentSeq) return;
+    if (!speechProgressTotal || typeof charIndex !== "number") return;
+    const fraction = Math.min(1, Math.max(0, charIndex / speechProgressTotal));
+    const pct = Math.round(fraction * 100);
+    if (speechProgressFill) speechProgressFill.style.width = pct + "%";
+    let label = pct + "%";
+    // Remaining time is an ESTIMATE from the observed speaking rate
+    // (elapsed / fraction spoken), shown only once enough of the reply
+    // has been heard for the rate to mean anything, and always labelled
+    // approximate ("~") — never a precise countdown.
+    if (fraction >= 0.05 && fraction < 1 && speechProgressStartMs) {
+      const elapsedSec = (Date.now() - speechProgressStartMs) / 1000;
+      if (elapsedSec > 0) {
+        const remainingSec = Math.round(elapsedSec * (1 - fraction) / fraction);
+        label += " · ~" + remainingSec + "s left";
+      }
+    }
+    if (speechProgressText) speechProgressText.textContent = label;
+    if (speechProgressEl) {
+      speechProgressEl.style.display = "";
+      speechProgressEl.setAttribute("aria-valuenow", String(pct));
+    }
+  }
+  // Toggling TTS changes whether Replay can be offered — refresh the
+  // button so it appears/disappears with the toggle, never stale.
+  if (ttsToggle) ttsToggle.addEventListener("change", refreshReplayButton);
   function setPresenceAttention(item) {
     // Real events only: a due reminder from check-due, or a push the
     // service worker forwarded while the app was open. Each new cue
@@ -1914,6 +2019,9 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     presenceSpeaking = false;
     presenceDoneAfterSpeaking = false;
+    // Piece 14: a new turn also clears any in-flight speech progress —
+    // the old utterance's fraction must not linger into the new reply.
+    resetSpeechProgress();
     setOperationActive(true);
 
     try {
@@ -1943,6 +2051,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
       const data = await response.json();
       appendMessage("assistant", data.reply, data.tools_executed);
+      // Piece 14: this is now the most recent assistant reply — the
+      // one Replay offers. (Error / stop messages never reach here.)
+      markReplayableReply(data.reply);
 
       // Optional Text-to-Speech
       if (ttsToggle.checked && "speechSynthesis" in window && data.reply) {
@@ -2043,6 +2154,8 @@ document.addEventListener("DOMContentLoaded", () => {
     // turn, so no "task done" celebration for it either.
     presenceSpeaking = false;
     presenceDoneAfterSpeaking = false;
+    // Piece 14: a stopped reply leaves no progress behind either.
+    resetSpeechProgress();
     updatePresence();
     try {
       await apiFetch("/api/remote/stop", { method: "POST" });
@@ -2066,14 +2179,25 @@ document.addEventListener("DOMContentLoaded", () => {
       toolsHtml = `<div class="tool-pill-group"><span class="tool-pill-label">Tools:</span> ${pills}</div>`;
     }
 
+    // Piece 14: every assistant message carries a Replay button, hidden
+    // by default. refreshReplayButton() shows it only on the message
+    // holding the most recent replayable reply — never a dead button.
+    const replayBtnHtml = sender === "assistant"
+      ? `<button type="button" class="replay-btn" style="display: none;" title="Hear the last reply again"><span aria-hidden="true">↻</span> <span>Replay</span></button>`
+      : "";
+
     msgEl.innerHTML = `
       <div class="message-header">
         <span class="sender-name">${escapeHtml(senderName)}</span>
+        ${replayBtnHtml}
         <span class="timestamp">${nowStr}</span>
       </div>
       <div class="message-body">${formatMessageBody(text)}</div>
       ${toolsHtml}
     `;
+
+    const replayBtn = msgEl.querySelector(".replay-btn");
+    if (replayBtn) replayBtn.addEventListener("click", replayLastReply);
 
     chatStream.appendChild(msgEl);
     chatStream.scrollTop = chatStream.scrollHeight;
@@ -2266,6 +2390,13 @@ document.addEventListener("DOMContentLoaded", () => {
     window.speechSynthesis.cancel();
     const cleanText = cleanSpeechText(text);
     if (!cleanText) return false;
+    // Piece 14: a fresh utterance gets fresh progress. The sequence
+    // token keeps a stale (cancelled) utterance's late onboundary /
+    // onend from moving or clearing the new utterance's progress.
+    const seq = ++speechUtteranceSeq;
+    speechProgressCurrentSeq = seq;
+    resetSpeechProgress();
+    speechProgressTotal = cleanText.length;
 
     const utterance = new SpeechSynthesisUtterance(cleanText);
     utterance.rate = 1.0;
@@ -2274,6 +2405,10 @@ document.addEventListener("DOMContentLoaded", () => {
     // voice actually begins, onend/onerror when it stops.
     utterance.onstart = () => {
       presenceSpeaking = true;
+      // The clock starts when the voice actually begins — the remaining
+      // estimate is measured from real speaking time, never from the
+      // moment speak() was called.
+      if (seq === speechProgressCurrentSeq) speechProgressStartMs = Date.now();
       updatePresence();
     };
     // Word-timed speaking (Piece 6): onboundary fires per word as the
@@ -2282,10 +2417,20 @@ document.addEventListener("DOMContentLoaded", () => {
     // Browsers that never fire onboundary simply keep the base speaking
     // rhythm, so the avatar never freezes mid-sentence.
     utterance.onboundary = (event) => {
-      if (event && event.name === "word") pulsePresenceWord();
+      if (event && event.name === "word") {
+        pulsePresenceWord();
+        // Piece 14: the ONLY source of progress — the real character
+        // index of the word being spoken. Browsers that never fire
+        // onboundary simply never update the bar, so no progress shows.
+        if (typeof event.charIndex === "number") updateSpeechProgress(event.charIndex, seq);
+      }
     };
     utterance.onend = () => {
       presenceSpeaking = false;
+      // Piece 14: the utterance is over — its progress goes with it.
+      // (Stale-utterance guard: a cancelled utterance's late onend
+      // must not clear the new utterance's progress.)
+      if (seq === speechProgressCurrentSeq) resetSpeechProgress();
       // Piece 13: if the utterance ended while paused (a known browser
       // quirk — Chrome can drop a long-paused utterance), the pause is
       // over but no resume happened: clear the paused state and do NOT
@@ -2305,6 +2450,8 @@ document.addEventListener("DOMContentLoaded", () => {
     utterance.onerror = () => {
       presenceSpeaking = false;
       presenceDoneAfterSpeaking = false;
+      // Piece 14: a failed utterance leaves no progress behind either.
+      if (seq === speechProgressCurrentSeq) resetSpeechProgress();
       // Piece 13: an error while paused ends the pause too — same
       // rule as onend, no stuck "Paused" state.
       if (presencePaused) clearPausedState();
