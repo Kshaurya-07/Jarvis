@@ -18,6 +18,11 @@ from app.api.schemas import (
     PendingActionInfo,
     PageReadRequest,
     PageReadResponse,
+    ExtensionTokenCreateRequest,
+    ExtensionTokenCreateResponse,
+    ExtensionTokenInfo,
+    ExtensionTokenListResponse,
+    ExtensionTokenDeleteResponse,
     ReminderCreateRequest,
     ReminderResponse,
     PushSubscribeRequest,
@@ -126,6 +131,13 @@ from app.core.devices import (
     LIVE_STATUS_MAX_JSON_BYTES,
 )
 from app.core.remote_auth import remote_session_manager
+from app.core.extension_tokens import (
+    EXTENSION_TOKEN_PREFIX,
+    issue_extension_token,
+    list_extension_tokens,
+    revoke_extension_token,
+    verify_extension_token,
+)
 from app.core.browser_automation import (
     browser_manager,
     validate_approved_url,
@@ -326,6 +338,59 @@ async def require_user(request: Request) -> UserIdentity:
         ),
         headers={"WWW-Authenticate": "Bearer"},
     )
+
+
+async def require_extension_user(request: Request) -> UserIdentity:
+    """
+    FastAPI dependency: the caller of the five browser-extension
+    endpoints (Piece 20). Accepts, in order:
+
+    1. A valid Google session JWT (cookie or Authorization: Bearer) ->
+       that user, exactly like ``require_user``. The signed-in Companion
+       keeps working on these endpoints unchanged.
+    2. A Bearer token with the ``exttok_`` prefix -> the extension-token
+       owner (a namespace-only identity; the Google ``sub`` cannot be
+       recovered from the namespace hash). The extension popup runs on a
+       ``chrome-extension://`` origin, where the SameSite=Lax session
+       cookie is never sent, so this is the extension's only auth path.
+    3. Nothing else. A device secret, cron token, or Tailscale token
+       presented here is a 401 — never accepted, and never passed on to
+       ``require_user``'s local-mode fallbacks.
+    4. No token presented at all -> ``require_user`` (loopback local
+       owner in local mode, 401 in CLOUD_MODE).
+    """
+    user = _user_from_request(request)
+    if user:
+        set_current_user(user)
+        return user
+    presented = extract_token_from_request(request)
+    if presented:
+        if presented.startswith(EXTENSION_TOKEN_PREFIX):
+            ext_user = verify_extension_token(presented)
+            if ext_user is not None:
+                set_current_user(ext_user)
+                # A namespace-only identity satisfies every attribute the
+                # extension endpoints use (.namespace, .email, .name,
+                # .is_local_owner); confirmation scoping degrades to
+                # unscoped, as for legacy/local actions (see
+                # app/core/confirmation.py).
+                return ext_user  # type: ignore[return-value]
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or revoked extension token.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if presented.count(".") == 2:
+            detail = "Invalid or expired session. Please sign in with Google again."
+        else:
+            # Opaque token (device secret, cron token, Tailscale token).
+            detail = "Remote authentication failed: invalid or expired session token."
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=detail,
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return await require_user(request)
 
 
 # Auth policy (Phase 12, cloud-first): every endpoint in this router
@@ -607,7 +672,7 @@ async def get_pending_confirmations(
 async def confirm_action(
     req: ConfirmationRequest,
     request: Request,
-    user: UserIdentity = Depends(require_user)
+    user: UserIdentity = Depends(require_extension_user)
 ) -> ConfirmationResponse:
     """
     Explicitly approve or deny a pending action requiring confirmation.
@@ -655,7 +720,7 @@ async def confirm_action(
 # --- Extension Endpoints ---
 
 @router.post("/extension/read-page", response_model=PageReadResponse, tags=["Extension"])
-async def read_page_endpoint(req: PageReadRequest, user: UserIdentity = Depends(require_user)) -> PageReadResponse:
+async def read_page_endpoint(req: PageReadRequest, user: UserIdentity = Depends(require_extension_user)) -> PageReadResponse:
     """
     Endpoint for Jarvis Chrome extension.
     Accepts visible text extracted from user-selected active tab, analyzes with Gemini,
@@ -684,6 +749,57 @@ async def read_page_endpoint(req: PageReadRequest, user: UserIdentity = Depends(
         success=result.success,
         error=result.error,
     )
+
+
+# --- Extension Token Management (Piece 20) ---
+# Signed-in Companion user ONLY (require_user): the extension itself
+# never manages tokens — it only presents one. The token value is
+# returned ONLY by the issue endpoint, once; list/revoke never expose
+# token values or hashes.
+
+@router.post("/extension/tokens", response_model=ExtensionTokenCreateResponse, status_code=status.HTTP_201_CREATED, tags=["Extension"])
+async def create_extension_token_endpoint(
+    req: ExtensionTokenCreateRequest, user: UserIdentity = Depends(require_user)
+) -> ExtensionTokenCreateResponse:
+    """Issue a browser-extension token for the signed-in user.
+
+    The token value is returned ONLY here, once — show it to the user
+    and never store or log it. 400 when the 5-token cap is hit.
+    """
+    try:
+        issued = issue_extension_token(user, name=req.name)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except RuntimeError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Extension tokens are not configured on this server.",
+        )
+    return ExtensionTokenCreateResponse(**issued)
+
+
+@router.get("/extension/tokens", response_model=ExtensionTokenListResponse, tags=["Extension"])
+async def list_extension_tokens_endpoint(
+    user: UserIdentity = Depends(require_user),
+) -> ExtensionTokenListResponse:
+    """List the signed-in user's extension tokens (metadata only)."""
+    return ExtensionTokenListResponse(
+        tokens=[ExtensionTokenInfo(**t) for t in list_extension_tokens(user)]
+    )
+
+
+@router.delete("/extension/tokens/{token_id}", response_model=ExtensionTokenDeleteResponse, tags=["Extension"])
+async def delete_extension_token_endpoint(
+    token_id: str, user: UserIdentity = Depends(require_user)
+) -> ExtensionTokenDeleteResponse:
+    """Revoke one extension token. Revocation invalidates it at once:
+    a later extension call with it gets 401."""
+    if not revoke_extension_token(user, token_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Extension token not found.",
+        )
+    return ExtensionTokenDeleteResponse(deleted=True)
 
 
 # --- Phase 4: Reminders Endpoints ---
@@ -1788,13 +1904,13 @@ async def list_google_forms_endpoint(
 # --- Phase 8: Limited Browser Automation Endpoints ---
 
 @router.get("/browser/approved-domains", response_model=ApprovedDomainsResponse, tags=["Browser Automation"])
-async def get_approved_domains(user: UserIdentity = Depends(require_user)) -> ApprovedDomainsResponse:
+async def get_approved_domains(user: UserIdentity = Depends(require_extension_user)) -> ApprovedDomainsResponse:
     """Get the current list of user-approved domains for browser automation."""
     return ApprovedDomainsResponse(approved_domains=browser_manager.get_approved_domains(user=user))
 
 
 @router.post("/browser/approve-domain", response_model=ApprovedDomainsResponse, tags=["Browser Automation"])
-async def approve_domain_endpoint(req: ApproveDomainRequest, user: UserIdentity = Depends(require_user)) -> ApprovedDomainsResponse:
+async def approve_domain_endpoint(req: ApproveDomainRequest, user: UserIdentity = Depends(require_extension_user)) -> ApprovedDomainsResponse:
     """Explicitly approve a domain for browser automation."""
     try:
         browser_manager.approve_domain(req.domain, user=user)
@@ -1804,7 +1920,7 @@ async def approve_domain_endpoint(req: ApproveDomainRequest, user: UserIdentity 
 
 
 @router.post("/browser/plan-action", response_model=BrowserPlanActionResponse, tags=["Browser Automation"])
-async def plan_browser_action(req: BrowserPlanActionRequest, user: UserIdentity = Depends(require_user)) -> BrowserPlanActionResponse:
+async def plan_browser_action(req: BrowserPlanActionRequest, user: UserIdentity = Depends(require_extension_user)) -> BrowserPlanActionResponse:
     """
     Validate and stage a low-risk browser action.
     Enforces domain restrictions, sensitive-field exclusion, and forbidden action rules.

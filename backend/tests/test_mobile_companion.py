@@ -57,11 +57,11 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v19: Piece 19 scheduled daily briefing — bump on
-    # each shell change so the new shell reaches users instead of the
-    # old cached one).
-    assert "jarvis-mobile-v19" in sw_code
-    assert "jarvis-mobile-v18" not in sw_code
+    # Caches app shell (v20: Piece 20 browser extension → cloud backend —
+    # bump on each shell change so the new shell reaches users instead of
+    # the old cached one).
+    assert "jarvis-mobile-v20" in sw_code
+    assert "jarvis-mobile-v19" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -166,6 +166,60 @@ def test_mobile_notifications_settings_section(client):
     assert "every morning at 7:00 AM (India time)" in html
     assert "You can also send today's briefing now" in html
     assert "There is no automatic schedule yet" not in html
+
+
+def test_mobile_extension_tokens_settings_section(client):
+    """Piece 20: the Browser extension settings section renders honestly."""
+    res = client.get("/mobile/")
+    assert res.status_code == 200
+    html = res.text
+
+    for el_id in (
+        "extension-status",
+        "extension-token-name-input",
+        "extension-generate-btn",
+        "extension-new-token",
+        "extension-new-token-value",
+        "extension-copy-token-btn",
+        "extension-copy-status",
+        "extension-tokens-refresh-btn",
+        "extension-tokens-list",
+    ):
+        assert f'id="{el_id}"' in html
+
+    # Honest cloud copy: no local backend, token shown once, revocable.
+    assert "Browser extension" in html
+    assert "connects to the Jarvis cloud" in html
+    assert "chrome://extensions" in html
+    assert "Load unpacked" in html
+    assert "it will not be shown again" in html
+    assert "Revoking a token here immediately stops the extension" in html
+
+
+def test_mobile_extension_tokens_js(client):
+    """Piece 20: app.js wires the extension-token API end to end."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    for fn_name in (
+        "loadExtensionTokens",
+        "generateExtensionToken",
+        "revokeExtensionToken",
+        "copyExtensionToken",
+        "renderExtensionTokens",
+    ):
+        assert fn_name in js
+
+    for endpoint in (
+        "/api/extension/tokens",
+    ):
+        assert endpoint in js
+
+    # The new-token value is shown once in a readonly field for copying
+    # only; the generate flow never writes it to local storage.
+    assert "extension-new-token-value" in js
+    assert "extensionNewTokenValueEl.value = data.token" in js
 
 
 def test_mobile_notifications_js(client):

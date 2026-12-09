@@ -107,6 +107,44 @@ class PageReadResponse(BaseModel):
     error: Optional[str] = None
 
 
+# --- Piece 20 Schemas (Browser-Extension Tokens) ---
+
+class ExtensionTokenCreateRequest(BaseModel):
+    """Request to issue a browser-extension token (signed-in Companion user only)."""
+    name: Optional[str] = Field(
+        None,
+        max_length=50,
+        description="Display name for the token (max 50 chars). Defaults to 'Chrome extension'.",
+    )
+
+
+class ExtensionTokenCreateResponse(BaseModel):
+    """An issued extension token — the token value is returned ONLY here, once."""
+    id: str
+    name: str
+    token: str
+    created_at: str
+
+
+class ExtensionTokenInfo(BaseModel):
+    """Public metadata for one extension token — never the token value or hash."""
+    id: str
+    name: str
+    hint: str
+    created_at: str
+    last_used_at: Optional[str] = None
+
+
+class ExtensionTokenListResponse(BaseModel):
+    """The user's extension tokens (metadata only)."""
+    tokens: List[ExtensionTokenInfo]
+
+
+class ExtensionTokenDeleteResponse(BaseModel):
+    """Result of revoking an extension token."""
+    deleted: bool
+
+
 # --- Phase 4 Schemas ---
 
 class ReminderCreateRequest(BaseModel):

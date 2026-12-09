@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Jarvis Local Companion</title>
+  <title>Jarvis Companion</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
@@ -24,6 +24,19 @@
     <div class="disclosure-banner">
       <span class="disclosure-icon">&#128274;</span>
       <p>Only visible text from this active tab is read upon your click. Speech is transcribed locally via browser recognition; audio is never stored or sent externally.</p>
+    </div>
+
+    <!-- Extension token (Piece 20: cloud auth). Generate a token in the
+         Companion app (Settings → Browser extension) and paste it here. -->
+    <div class="token-section">
+      <label for="extension-token-input">Extension token</label>
+      <div class="token-input-group">
+        <input type="password" id="extension-token-input" placeholder="exttok_…" autocomplete="off" spellcheck="false">
+        <button id="extension-token-save-btn" class="btn btn-small btn-primary">Save</button>
+        <button id="extension-token-clear-btn" class="btn btn-small btn-secondary">Clear</button>
+      </div>
+      <p id="extension-token-status" class="token-status">No token saved — generate one in the Companion app (Settings → Browser extension).</p>
+      <p class="token-help">The token is stored only in this browser. Clearing it signs the extension out.</p>
     </div>
 
     <!-- Mode Selector -->
@@ -172,7 +185,7 @@
 
     <!-- Footer -->
     <footer class="footer">
-      <small>Connected to <code>127.0.0.1:8000</code> &bull; Local Speech &bull; Non-graded study aid</small>
+      <small>Connected to <code>jarvis-kumar-shaurya.vercel.app</code> &bull; Cloud &bull; Non-graded study aid</small>
     </footer>
   </div>
 

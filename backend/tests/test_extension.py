@@ -18,6 +18,23 @@ def test_origin_validation_allowed_origins(client):
     assert res3.status_code == 200
 
 
+def test_chrome_extension_preflight_allowed(client):
+    # Piece 20: the extension authenticates with an Authorization Bearer
+    # token, so its preflight must pass CORS for the extension endpoints.
+    res = client.options(
+        "/api/extension/read-page",
+        headers={
+            "Origin": "chrome-extension://abcdefghijklmnopqrstuvwxyz123456",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "authorization, content-type",
+        },
+    )
+    assert res.status_code == 200
+    assert res.headers.get("access-control-allow-origin") == (
+        "chrome-extension://abcdefghijklmnopqrstuvwxyz123456"
+    )
+
+
 def test_origin_validation_rejects_unauthorized_origins(client):
     # External malicious domain blocked
     res1 = client.get("/health", headers={"Origin": "https://malicious-site.com"})

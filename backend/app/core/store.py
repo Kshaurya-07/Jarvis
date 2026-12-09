@@ -448,6 +448,13 @@ class UserStore:
     def list_push_subscribed_namespaces(self) -> List[str]:
         raise NotImplementedError
 
+    # -- Piece 20: browser-extension tokens --
+    # Namespaces with at least one stored extension token, so an
+    # extension Bearer token can be verified without a signed-in user.
+    # Returns namespace strings only — never token values or hashes.
+    def list_extension_token_namespaces(self) -> List[str]:
+        raise NotImplementedError
+
     # -- whole-account wipe / export helpers --
     def clear_all_user_data(self, user: UserIdentity) -> Dict[str, int]:
         raise NotImplementedError
@@ -1215,6 +1222,42 @@ class FileUserStore(UserStore):
             pass
         return namespaces
 
+    def list_extension_token_namespaces(self) -> List[str]:
+        """Namespaces with a non-empty stored ``extension_tokens`` list.
+
+        Scans ``data/users/<namespace>/settings.json`` plus the local
+        owner's top-level ``data/settings.json``. A malformed file is
+        skipped, never raised — one bad file must not break verification.
+        Returns namespace strings only — never token values or hashes.
+        """
+        namespaces: List[str] = []
+        users_dir = settings.DATA_DIR / "users"
+        try:
+            setting_files = sorted(users_dir.glob("*/settings.json")) if users_dir.exists() else []
+        except Exception:
+            setting_files = []
+        for path in setting_files:
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(data, dict):
+                continue
+            tokens = data.get("extension_tokens")
+            if isinstance(tokens, list) and tokens:
+                namespaces.append(path.parent.name)
+        try:
+            local_file = settings.DATA_DIR / "settings.json"
+            if local_file.exists():
+                data = json.loads(local_file.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    tokens = data.get("extension_tokens")
+                    if isinstance(tokens, list) and tokens:
+                        namespaces.append("local-owner")
+        except Exception:
+            pass
+        return namespaces
+
 
 # ---------------------------------------------------------------------------
 # Postgres backend (production on Vercel + Neon)
@@ -1964,6 +2007,33 @@ class PostgresUserStore(UserStore):
             rows = self._fetch(
                 "SELECT user_ns, setting_value FROM jarvis_user_settings "
                 "WHERE setting_key='push_subscriptions'"
+            )
+        except Exception:
+            return []
+        namespaces: List[str] = []
+        for row in rows:
+            try:
+                raw = row.get("setting_value")
+                value = json.loads(raw) if isinstance(raw, str) else raw
+                if isinstance(value, list) and value:
+                    namespaces.append(row.get("user_ns"))
+            except Exception:
+                continue
+        return [ns for ns in namespaces if isinstance(ns, str) and ns]
+
+    def list_extension_token_namespaces(self) -> List[str]:
+        """Namespaces with a non-empty stored ``extension_tokens`` list.
+
+        The JSON is parsed in Python so a bad row is skipped, never
+        raised — one bad row must not break verification. A database
+        error returns an empty list rather than raising into the auth
+        path. Returns namespace strings only — never token values or
+        hashes.
+        """
+        try:
+            rows = self._fetch(
+                "SELECT user_ns, setting_value FROM jarvis_user_settings "
+                "WHERE setting_key='extension_tokens'"
             )
         except Exception:
             return []

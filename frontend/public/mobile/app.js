@@ -792,6 +792,7 @@ document.addEventListener("DOMContentLoaded", () => {
       // refreshMe(), so this covers both.
       if (meState.authenticated) {
         loadNotificationsStatus();
+        loadExtensionTokens();
         checkDueReminders();
       }
     } catch (e) {
@@ -1840,6 +1841,179 @@ document.addEventListener("DOMContentLoaded", () => {
   // Piece 15: briefing preference toggle + manual send.
   if (briefingToggleEl) briefingToggleEl.addEventListener("change", () => setBriefingNotificationsPreference(briefingToggleEl.checked));
   if (briefingSendBtn) briefingSendBtn.addEventListener("click", sendTodaysBriefing);
+
+  // --- Piece 20: browser extension tokens ---
+  // The Chrome extension connects to the Jarvis cloud with a token
+  // issued here. The token value is shown once, when created, and is
+  // never stored in the page, in localStorage, or in any log — only
+  // shown in the readonly field for copying. Revoking a token stops
+  // the extension using it immediately.
+  const extensionStatusEl = document.getElementById("extension-status");
+  const extensionGenerateBtn = document.getElementById("extension-generate-btn");
+  const extensionTokenNameInput = document.getElementById("extension-token-name-input");
+  const extensionNewTokenBox = document.getElementById("extension-new-token");
+  const extensionNewTokenValueEl = document.getElementById("extension-new-token-value");
+  const extensionCopyTokenBtn = document.getElementById("extension-copy-token-btn");
+  const extensionCopyStatusEl = document.getElementById("extension-copy-status");
+  const extensionTokensListEl = document.getElementById("extension-tokens-list");
+  const extensionTokensRefreshBtn = document.getElementById("extension-tokens-refresh-btn");
+
+  function setExtensionStatus(msg) {
+    if (extensionStatusEl) extensionStatusEl.textContent = msg || "";
+  }
+
+  function setExtensionCopyStatus(msg) {
+    if (extensionCopyStatusEl) extensionCopyStatusEl.textContent = msg || "";
+  }
+
+  function formatTokenDate(value) {
+    if (!value) return "—";
+    const d = new Date(value);
+    return isNaN(d.getTime()) ? "—" : d.toLocaleString();
+  }
+
+  function renderExtensionTokens(tokens) {
+    if (!extensionTokensListEl) return;
+    extensionTokensListEl.innerHTML = "";
+    if (!tokens || tokens.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "key-status";
+      empty.textContent = "No extension tokens yet — generate one above to connect the Chrome extension.";
+      extensionTokensListEl.appendChild(empty);
+      return;
+    }
+    tokens.forEach((t) => {
+      const row = document.createElement("div");
+      row.className = "action-item";
+      const header = document.createElement("div");
+      header.style.display = "flex";
+      header.style.alignItems = "center";
+      header.style.justifyContent = "space-between";
+      header.style.gap = "8px";
+      const nameEl = document.createElement("strong");
+      nameEl.textContent = t.name || "Unnamed token";
+      header.appendChild(nameEl);
+      const revokeBtn = document.createElement("button");
+      revokeBtn.className = "btn-secondary";
+      revokeBtn.textContent = "Revoke";
+      revokeBtn.addEventListener("click", () => revokeExtensionToken(t.id));
+      header.appendChild(revokeBtn);
+      row.appendChild(header);
+      const meta = document.createElement("div");
+      meta.className = "key-status";
+      meta.textContent = "…"
+        + (t.hint || "????")
+        + " · Created " + formatTokenDate(t.created_at)
+        + " · Last used " + (t.last_used_at ? formatTokenDate(t.last_used_at) : "never");
+      row.appendChild(meta);
+      extensionTokensListEl.appendChild(row);
+    });
+  }
+
+  async function loadExtensionTokens() {
+    if (!meState.authenticated) {
+      setExtensionStatus("Sign in to manage extension tokens.");
+      renderExtensionTokens([]);
+      return;
+    }
+    setExtensionStatus("Checking…");
+    try {
+      const resp = await apiFetch("/api/extension/tokens", { cache: "no-store" });
+      if (resp.status === 401) {
+        setExtensionStatus("Sign in to manage extension tokens.");
+        renderExtensionTokens([]);
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const data = await resp.json();
+      renderExtensionTokens(data.tokens || []);
+      setExtensionStatus("");
+    } catch (err) {
+      setExtensionStatus("Couldn't load extension tokens — please try again.");
+      renderExtensionTokens([]);
+    }
+  }
+
+  async function generateExtensionToken() {
+    if (!meState.authenticated) {
+      setExtensionStatus("Sign in to manage extension tokens.");
+      return;
+    }
+    setExtensionStatus("Generating…");
+    if (extensionCopyStatusEl) extensionCopyStatusEl.textContent = "";
+    try {
+      const name = (extensionTokenNameInput?.value || "").trim();
+      const resp = await apiFetch("/api/extension/tokens", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(name ? { name } : {}),
+      });
+      if (resp.status === 401) {
+        setExtensionStatus("Sign in to manage extension tokens.");
+        return;
+      }
+      if (resp.status === 400) {
+        setExtensionStatus("Token limit reached — revoke an old token before generating a new one (5 max).");
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const data = await resp.json();
+      // Show the token value once, for copying only. It is never
+      // stored anywhere and never logged.
+      if (extensionNewTokenValueEl) extensionNewTokenValueEl.value = data.token || "";
+      if (extensionNewTokenBox) extensionNewTokenBox.style.display = "";
+      if (extensionTokenNameInput) extensionTokenNameInput.value = "";
+      setExtensionStatus("Token created — copy it now, it will not be shown again.");
+      loadExtensionTokens();
+    } catch (err) {
+      setExtensionStatus("Couldn't generate a token — please try again.");
+    }
+  }
+
+  async function revokeExtensionToken(tokenId) {
+    if (!tokenId) return;
+    setExtensionStatus("Revoking…");
+    try {
+      const resp = await apiFetch("/api/extension/tokens/" + encodeURIComponent(tokenId), { method: "DELETE" });
+      if (resp.status === 401) {
+        setExtensionStatus("Sign in to manage extension tokens.");
+        return;
+      }
+      if (resp.status === 404) {
+        setExtensionStatus("That token was already revoked.");
+        loadExtensionTokens();
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      setExtensionStatus("Token revoked — the extension using it is stopped.");
+      loadExtensionTokens();
+    } catch (err) {
+      setExtensionStatus("Couldn't revoke that token — please try again.");
+    }
+  }
+
+  async function copyExtensionToken() {
+    const value = extensionNewTokenValueEl?.value || "";
+    if (!value) {
+      setExtensionCopyStatus("No token to copy — generate one first.");
+      return;
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(value);
+      } else {
+        extensionNewTokenValueEl.select();
+        document.execCommand("copy");
+      }
+      setExtensionCopyStatus("Copied — save it somewhere safe, it will not be shown again.");
+    } catch (err) {
+      setExtensionCopyStatus("Couldn't copy automatically — select the token above and copy it manually.");
+    }
+  }
+
+  if (extensionGenerateBtn) extensionGenerateBtn.addEventListener("click", generateExtensionToken);
+  if (extensionCopyTokenBtn) extensionCopyTokenBtn.addEventListener("click", copyExtensionToken);
+  if (extensionTokensRefreshBtn) extensionTokensRefreshBtn.addEventListener("click", loadExtensionTokens);
 
   if (apiBaseUrlInput) {
     apiBaseUrlInput.value = safeLocalGet(API_BASE_URL_KEY);
@@ -3201,7 +3375,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (name === "activity") loadActivity();
     if (name === "devices") { loadDevices(); startDevicesAutoRefresh(); }
     else stopDevicesAutoRefresh();
-    if (name === "settings") { loadDataBackups(); loadDevicesSummary(); if (meState.authenticated) loadNotificationsStatus(); }
+    if (name === "settings") { loadDataBackups(); loadDevicesSummary(); if (meState.authenticated) { loadNotificationsStatus(); loadExtensionTokens(); } }
     if (name === "chat") chatStream.scrollTop = chatStream.scrollHeight;
   }
 

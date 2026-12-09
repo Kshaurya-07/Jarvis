@@ -1,13 +1,55 @@
 /**
- * Jarvis Local Companion - Chrome Extension Popup Script
- * Connects exclusively to the local Jarvis backend on http://127.0.0.1:8000
+ * Jarvis Companion - Chrome Extension Popup Script
+ * Connects to the Jarvis cloud backend at https://jarvis-kumar-shaurya.vercel.app
+ * Authenticated with an extension token (Settings → Browser extension in
+ * the Companion app), sent as `Authorization: Bearer <token>` on every
+ * cloud request. There is no local backend and no local fallback.
  * Supports Push-to-Talk speech recognition, local TTS, and active tab inspection.
  */
 
-const BACKEND_URL = "http://127.0.0.1:8000";
+const BACKEND_URL = "https://jarvis-kumar-shaurya.vercel.app";
+const EXTENSION_TOKEN_KEY = "jarvis_extension_token";
+// Honest message shown whenever the cloud says the extension is not
+// signed in (no token saved, or the server returned 401).
+const SIGN_IN_REQUIRED_MESSAGE = "Sign in required — paste your extension token in the extension settings below. Generate one in the Companion app (Settings → Browser extension).";
+let cachedExtensionToken = null; // in-memory only; persisted in chrome.storage.local
 let activeAbortController = null;
 let speechRecognitionInstance = null;
 let currentRecordedTranscript = "";
+
+// --- Piece 20: extension-token storage + authenticated cloud fetch ---
+async function getExtensionToken() {
+  if (cachedExtensionToken) return cachedExtensionToken;
+  try {
+    const stored = await chrome.storage.local.get(EXTENSION_TOKEN_KEY);
+    cachedExtensionToken = (stored && stored[EXTENSION_TOKEN_KEY]) || null;
+  } catch (e) {
+    cachedExtensionToken = null;
+  }
+  return cachedExtensionToken;
+}
+
+async function saveExtensionToken(token) {
+  cachedExtensionToken = token;
+  await chrome.storage.local.set({ [EXTENSION_TOKEN_KEY]: token });
+}
+
+async function clearExtensionToken() {
+  cachedExtensionToken = null;
+  await chrome.storage.local.remove(EXTENSION_TOKEN_KEY);
+}
+
+// Every cloud request goes through here so it always carries the
+// extension token. Throws the honest sign-in message when no token is
+// saved, so callers never fail cryptically.
+async function cloudFetch(path, options = {}) {
+  const token = await getExtensionToken();
+  if (!token) {
+    throw new Error(SIGN_IN_REQUIRED_MESSAGE);
+  }
+  const headers = { ...(options.headers || {}), Authorization: `Bearer ${token}` };
+  return fetch(`${BACKEND_URL}${path}`, { ...options, headers });
+}
 
 // DOM Elements
 const statusBadge = document.getElementById("backend-status");
@@ -36,36 +78,98 @@ const ttsToggle = document.getElementById("tts-toggle");
 const ttsControlBar = document.getElementById("tts-control-bar");
 const stopSpeakingBtn = document.getElementById("stop-speaking-btn");
 
-// 1. Check local Jarvis backend health on startup
+// Extension token UI elements
+const extensionTokenInput = document.getElementById("extension-token-input");
+const extensionTokenSaveBtn = document.getElementById("extension-token-save-btn");
+const extensionTokenClearBtn = document.getElementById("extension-token-clear-btn");
+const extensionTokenStatus = document.getElementById("extension-token-status");
+
+// 1. Check Jarvis cloud health on startup
 async function checkBackendHealth() {
+  const token = await getExtensionToken();
+  if (!token) {
+    setSignInRequired();
+    syncTokenUI();
+    return;
+  }
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 2000);
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
 
-    const res = await fetch(`${BACKEND_URL}/health`, {
+    const res = await fetch(`${BACKEND_URL}/api/health`, {
       method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
       signal: controller.signal,
     });
     clearTimeout(timeoutId);
 
     if (res.ok) {
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       statusBadge.className = "status-badge online";
-      statusText.textContent = "Jarvis Online";
-      statusBadge.title = `Connected to Jarvis v${data.version} on ${BACKEND_URL}`;
+      statusText.textContent = "Cloud connected";
+      statusBadge.title = `Connected to Jarvis cloud${data.version ? " v" + data.version : ""} on ${BACKEND_URL}`;
       readBtn.disabled = false;
+    } else if (res.status === 401) {
+      setSignInRequired();
     } else {
-      setBackendOffline();
+      setCloudUnreachable();
     }
   } catch (err) {
-    setBackendOffline();
+    setCloudUnreachable();
+  }
+  syncTokenUI();
+}
+
+function setSignInRequired() {
+  statusBadge.className = "status-badge offline";
+  statusText.textContent = "Sign in required";
+  statusBadge.title = SIGN_IN_REQUIRED_MESSAGE;
+}
+
+function setCloudUnreachable() {
+  statusBadge.className = "status-badge offline";
+  statusText.textContent = "Cloud unreachable";
+  statusBadge.title = `Cannot reach ${BACKEND_URL}. Check your connection and try again.`;
+}
+
+// Reflect the saved-token state in the popup. The stored token value
+// itself is never shown back in the input.
+async function syncTokenUI() {
+  const token = await getExtensionToken();
+  if (extensionTokenStatus) {
+    extensionTokenStatus.textContent = token
+      ? "Token saved — the extension is signed in to the Jarvis cloud."
+      : "No token saved — generate one in the Companion app (Settings → Browser extension).";
   }
 }
 
-function setBackendOffline() {
-  statusBadge.className = "status-badge offline";
-  statusText.textContent = "Backend Offline";
-  statusBadge.title = `Cannot reach ${BACKEND_URL}. Please ensure 'uvicorn app.main:app' is running.`;
+async function handleTokenSave() {
+  const token = (extensionTokenInput?.value || "").trim();
+  if (!token) {
+    showError("Paste your extension token first — generate one in the Companion app (Settings → Browser extension).");
+    return;
+  }
+  try {
+    await saveExtensionToken(token);
+    if (extensionTokenInput) extensionTokenInput.value = "";
+    hideError();
+    await syncTokenUI();
+    await checkBackendHealth();
+  } catch (err) {
+    showError("Couldn't save the token — please try again.");
+  }
+}
+
+async function handleTokenClear() {
+  try {
+    await clearExtensionToken();
+    if (extensionTokenInput) extensionTokenInput.value = "";
+    hideError();
+    await syncTokenUI();
+    setSignInRequired();
+  } catch (err) {
+    showError("Couldn't clear the token — please try again.");
+  }
 }
 
 // 2. Safe DOM extractor injected into user-selected active tab
@@ -216,6 +320,14 @@ async function handleReadPage() {
   resultContainer.classList.add("hidden");
   stopSpeaking();
 
+  // Without a saved token the cloud will reject the request — say so
+  // plainly instead of failing cryptically.
+  const token = await getExtensionToken();
+  if (!token) {
+    showError(SIGN_IN_REQUIRED_MESSAGE);
+    return;
+  }
+
   const mode = document.querySelector('input[name="mode"]:checked').value;
   const question = questionInput.value.trim();
 
@@ -257,7 +369,7 @@ async function handleReadPage() {
 
     progressText.textContent = "Sending visible text to Jarvis for study analysis...";
 
-    const response = await fetch(`${BACKEND_URL}/api/extension/read-page`, {
+    const response = await cloudFetch("/api/extension/read-page", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -271,6 +383,10 @@ async function handleReadPage() {
       }),
       signal: activeAbortController.signal,
     });
+
+    if (response.status === 401) {
+      throw new Error(SIGN_IN_REQUIRED_MESSAGE);
+    }
 
     if (!response.ok) {
       const errData = await response.json().catch(() => ({}));
@@ -367,7 +483,7 @@ autoActionRadios.forEach(radio => {
 // Load Approved Domains from Backend
 async function loadApprovedDomains() {
   try {
-    const res = await fetch(`${BACKEND_URL}/api/browser/approved-domains`);
+    const res = await cloudFetch("/api/browser/approved-domains");
     if (res.ok) {
       const data = await res.json();
       approvedDomainSelect.innerHTML = "";
@@ -392,7 +508,7 @@ if (approveCurrentTabBtn) {
       const url = new URL(tabs[0].url);
       const domain = url.hostname;
 
-      const res = await fetch(`${BACKEND_URL}/api/browser/approve-domain`, {
+      const res = await cloudFetch("/api/browser/approve-domain", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ domain }),
@@ -493,7 +609,7 @@ async function handleAutomationAction(activeTab) {
       progressContainer.classList.remove("hidden");
       progressText.textContent = "Validating field and planning action...";
 
-      const planResp = await fetch(`${BACKEND_URL}/api/browser/plan-action`, {
+      const planResp = await cloudFetch("/api/browser/plan-action", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -504,6 +620,10 @@ async function handleAutomationAction(activeTab) {
           field_description: desc || null,
         }),
       });
+
+      if (planResp.status === 401) {
+        throw new Error(SIGN_IN_REQUIRED_MESSAGE);
+      }
 
       if (!planResp.ok) {
         const errJson = await planResp.json().catch(() => ({}));
@@ -544,7 +664,7 @@ if (autoConfirmBtn) {
 
     try {
       // 1. Confirm with backend
-      await fetch(`${BACKEND_URL}/api/confirm`, {
+      const confirmResp = await cloudFetch("/api/confirm", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -552,6 +672,9 @@ if (autoConfirmBtn) {
           approve: true,
         }),
       });
+      if (confirmResp.status === 401) {
+        throw new Error(SIGN_IN_REQUIRED_MESSAGE);
+      }
 
       // 2. Injected execution in tab
       const execResults = await chrome.scripting.executeScript({
@@ -590,6 +713,11 @@ if (autoDenyBtn) {
 // Update handleReadPage to branch into automation when mode is 'automation'
 const originalHandleReadPage = handleReadPage;
 handleReadPage = async function() {
+  const token = await getExtensionToken();
+  if (!token) {
+    showError(SIGN_IN_REQUIRED_MESSAGE);
+    return;
+  }
   const mode = document.querySelector("input[name='mode']:checked")?.value || "summary";
   if (mode === "automation") {
     hideError();
@@ -609,6 +737,10 @@ document.addEventListener("DOMContentLoaded", () => {
   checkBackendHealth();
   readBtn.addEventListener("click", handleReadPage);
   stopBtn.addEventListener("click", handleStop);
+
+  // Extension token setup (Piece 20: cloud auth)
+  if (extensionTokenSaveBtn) extensionTokenSaveBtn.addEventListener("click", handleTokenSave);
+  if (extensionTokenClearBtn) extensionTokenClearBtn.addEventListener("click", handleTokenClear);
 
   // Voice Event Listeners
   voiceRecordBtn.addEventListener("click", startPushToTalk);
