@@ -82,6 +82,29 @@ document.addEventListener("DOMContentLoaded", () => {
   let recognitionInstance = null;
   let isRecording = false;
 
+  // Companion presence (Piece 5): the avatar reflects real state only.
+  // Priority: listening > speaking > thinking > idle. Thinking is set by
+  // setOperationActive (a chat request in flight); speaking is set by the
+  // TTS utterance events in speakResponse; listening is isRecording.
+  const presenceEl = document.getElementById("companion-presence");
+  const presenceStateEl = document.getElementById("presence-state");
+  let presenceThinking = false;
+  let presenceSpeaking = false;
+  const PRESENCE_LABELS = {
+    idle: "Ready",
+    listening: "Listening…",
+    thinking: "Thinking…",
+    speaking: "Speaking…",
+  };
+  function updatePresence() {
+    if (!presenceEl) return;
+    const state = isRecording ? "listening"
+      : presenceSpeaking ? "speaking"
+      : presenceThinking ? "thinking" : "idle";
+    presenceEl.setAttribute("data-state", state);
+    if (presenceStateEl) presenceStateEl.textContent = PRESENCE_LABELS[state];
+  }
+
   // Phase 11: In-Memory Session Token ONLY (Never stored in localStorage, cookies, or logs!)
   let remoteSessionToken = null;
   const GATEWAY_URL_KEY = "jarvis_tailscale_gateway_url";
@@ -1315,6 +1338,8 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function setOperationActive(active) {
+    presenceThinking = active;
+    updatePresence();
     if (active) {
       activeOpBar.style.display = "flex";
       sendBtn.disabled = true;
@@ -1332,6 +1357,10 @@ document.addEventListener("DOMContentLoaded", () => {
     if ("speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
+    // Cancelling speech ends the speaking state even if the utterance
+    // onend event does not fire.
+    presenceSpeaking = false;
+    updatePresence();
     try {
       await apiFetch("/api/remote/stop", { method: "POST" });
     } catch (_) {}
@@ -1488,6 +1517,7 @@ document.addEventListener("DOMContentLoaded", () => {
         isRecording = true;
         recordingBanner.style.display = "flex";
         voiceBtn.classList.add("recording");
+        updatePresence();
       };
 
       recognitionInstance.onresult = (event) => {
@@ -1520,6 +1550,7 @@ document.addEventListener("DOMContentLoaded", () => {
     isRecording = false;
     recordingBanner.style.display = "none";
     voiceBtn.classList.remove("recording");
+    updatePresence();
     if (recognitionInstance) {
       try { recognitionInstance.stop(); } catch (e) {}
       recognitionInstance = null;
@@ -1542,6 +1573,20 @@ document.addEventListener("DOMContentLoaded", () => {
     const utterance = new SpeechSynthesisUtterance(cleanText);
     utterance.rate = 1.0;
     utterance.pitch = 1.0;
+    // The speaking state is real TTS activity only: onstart when the
+    // voice actually begins, onend/onerror when it stops.
+    utterance.onstart = () => {
+      presenceSpeaking = true;
+      updatePresence();
+    };
+    utterance.onend = () => {
+      presenceSpeaking = false;
+      updatePresence();
+    };
+    utterance.onerror = () => {
+      presenceSpeaking = false;
+      updatePresence();
+    };
     window.speechSynthesis.speak(utterance);
   }
 

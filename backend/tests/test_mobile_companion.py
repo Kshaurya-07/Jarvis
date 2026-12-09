@@ -57,9 +57,9 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v4: Piece 3 Devices view — bump on each shell change
+    # Caches app shell (v5: Piece 5 Companion presence — bump on each shell change
     # so the new shell reaches users instead of the old cached one).
-    assert "jarvis-mobile-v4" in sw_code
+    assert "jarvis-mobile-v5" in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -482,3 +482,101 @@ def test_mobile_devices_view(client):
     css = css_res.text
     assert ".pairing-code-value" in css
     assert ".result-output" in css
+
+
+def test_mobile_companion_presence(client):
+    """Verify the Companion presence (Piece 5): a living avatar in the
+    Chat view that reflects Jarvis's real state only — idle / listening /
+    thinking / speaking. Pure CSS/SVG, no images, no fake human face."""
+    res = client.get("/mobile/")
+    assert res.status_code == 200
+    html = res.text
+
+    # Presence strip exists, starts idle, and sits in the Chat view above
+    # the scrollable chat stream (pinned, never blocking input/messages).
+    assert 'id="companion-presence"' in html
+    assert 'data-state="idle"' in html
+    assert 'id="presence-state"' in html
+    assert ">Ready<" in html
+    assert html.index('id="companion-presence"') < html.index('id="chat-stream"')
+    assert html.index('id="companion-presence"') < html.index('id="command-input"')
+
+    # The avatar is inline SVG (rings + core + orbit dot), not an image
+    # and not a photo of a person. The Companion uses no <img> at all.
+    assert 'class="presence-svg"' in html
+    assert 'class="presence-ring presence-ring-outer"' in html
+    assert 'class="presence-ring presence-ring-mid"' in html
+    assert 'class="presence-core"' in html
+    assert 'class="presence-orbit"' in html
+    assert "presence-core-grad" in html
+    assert "<img" not in html
+    # Honest label: the name plus the current state in plain words.
+    assert 'class="presence-name">Jarvis<' in html
+
+
+def test_mobile_companion_presence_states(client):
+    """Verify the presence state machine in app.js: the avatar is driven
+    by real Companion state (recording, TTS, in-flight chat) with a
+    clear priority — listening > speaking > thinking > idle."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    # State machine: element refs, flags, labels, single updater.
+    assert "companion-presence" in js
+    assert "presence-state" in js
+    assert "updatePresence" in js
+    assert "presenceThinking" in js
+    assert "presenceSpeaking" in js
+    assert "PRESENCE_LABELS" in js
+    for label in ("Ready", "Listening…", "Thinking…", "Speaking…"):
+        assert label in js
+    for state in ('"listening"', '"speaking"', '"thinking"', '"idle"'):
+        assert state in js
+    assert 'setAttribute("data-state"' in js
+
+    # Thinking: set where the chat request starts/finishes.
+    assert "setOperationActive" in js
+    assert "presenceThinking = active" in js
+
+    # Listening: set on recognition start and cleared on stop.
+    assert "recognitionInstance.onstart" in js
+    assert "updatePresence()" in js
+
+    # Speaking: real TTS activity only — utterance onstart/onend/onerror.
+    assert "utterance.onstart" in js
+    assert "utterance.onend" in js
+    assert "utterance.onerror" in js
+    assert "presenceSpeaking = true" in js
+    assert "presenceSpeaking = false" in js
+
+
+def test_mobile_companion_presence_css(client):
+    """Verify the presence styles: one animation per state, state colours
+    from the existing status palette, and no animation for reduced motion."""
+    res = client.get("/mobile/style.css")
+    assert res.status_code == 200
+    css = res.text
+
+    assert ".presence" in css
+    assert ".presence-avatar" in css
+    assert ".presence-core" in css
+    assert ".presence-state" in css
+    # One distinct animation per state.
+    for selector in (
+        '.presence[data-state="idle"]',
+        '.presence[data-state="listening"]',
+        '.presence[data-state="thinking"]',
+        '.presence[data-state="speaking"]',
+    ):
+        assert selector in css
+    for keyframes in (
+        "presence-breathe",
+        "presence-ring-pulse",
+        "presence-rotate",
+        "presence-speak",
+    ):
+        assert f"@keyframes {keyframes}" in css
+    # Reduced motion: the avatar stays static.
+    assert "prefers-reduced-motion" in css
+    assert ".presence-ring" in css.split("prefers-reduced-motion")[1]

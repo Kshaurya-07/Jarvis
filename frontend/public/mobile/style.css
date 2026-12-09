@@ -767,6 +767,155 @@ textarea.settings-input {
   cursor: pointer;
 }
 
+/* Companion presence (Piece 5): a living avatar in the Chat view.
+   Pure CSS/SVG — no images. The avatar evolves the header .logo-orb
+   motif (same radial gradient). Its state comes from a data-state
+   attribute set by app.js from real Companion state only:
+   idle / listening / thinking / speaking. Pinned above the chat stream
+   (flex: none), never blocking input or messages. */
+.presence {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  flex: none;
+  border-bottom: 1px solid var(--border-subtle);
+  background: transparent;
+  z-index: 2;
+}
+
+.presence-avatar {
+  flex: none;
+  width: 56px;
+  height: 56px;
+}
+
+.presence-svg {
+  display: block;
+  width: 56px;
+  height: 56px;
+}
+
+.presence-ring {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  transform-box: view-box;
+  transform-origin: center;
+}
+
+.presence-ring-outer {
+  opacity: 0.28;
+}
+
+.presence-ring-mid {
+  stroke-dasharray: 3 5;
+  opacity: 0.5;
+}
+
+.presence-core {
+  transform-box: view-box;
+  transform-origin: center;
+  filter: drop-shadow(0 0 8px var(--accent-glow));
+}
+
+.presence-orbit {
+  opacity: 0;
+  transform-box: view-box;
+  transform-origin: center;
+}
+
+.presence-dot {
+  fill: var(--text-primary);
+}
+
+.presence-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.presence-name {
+  font-size: 0.95rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
+
+.presence-state {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+/* Idle: a slow, gentle breath on the core; rings rest. */
+.presence[data-state="idle"] .presence-core {
+  animation: presence-breathe 3.2s ease-in-out infinite alternate;
+}
+
+/* Listening: the outer ring pulses outward like sound waves; core breathes faster. */
+.presence[data-state="listening"] .presence-ring-outer {
+  animation: presence-ring-pulse 1.2s ease-out infinite;
+}
+.presence[data-state="listening"] .presence-core {
+  animation: presence-breathe 1.2s ease-in-out infinite alternate;
+}
+.presence[data-state="listening"] .presence-state {
+  color: var(--danger);
+}
+
+/* Thinking: the dashed ring and the orbit dot rotate; core rests. */
+.presence[data-state="thinking"] .presence-ring-mid {
+  animation: presence-rotate 1.6s linear infinite;
+}
+.presence[data-state="thinking"] .presence-orbit {
+  opacity: 1;
+  animation: presence-rotate 1.6s linear infinite;
+}
+.presence[data-state="thinking"] .presence-state {
+  color: var(--accent);
+}
+
+/* Speaking: the core scales in a voice-like rhythm. */
+.presence[data-state="speaking"] .presence-core {
+  animation: presence-speak 0.9s ease-in-out infinite;
+}
+.presence[data-state="speaking"] .presence-state {
+  color: var(--success);
+}
+
+@keyframes presence-breathe {
+  from { transform: scale(1); }
+  to { transform: scale(1.08); }
+}
+
+@keyframes presence-ring-pulse {
+  0% { transform: scale(1); opacity: 0.55; }
+  100% { transform: scale(1.22); opacity: 0; }
+}
+
+@keyframes presence-rotate {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes presence-speak {
+  0%, 100% { transform: scale(1); }
+  25% { transform: scale(1.22); }
+  50% { transform: scale(0.96); }
+  75% { transform: scale(1.14); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .presence-ring,
+  .presence-core,
+  .presence-orbit {
+    animation: none !important;
+  }
+}
+
 /* Chat Stream Area */
 .chat-stream {
   flex: 1;

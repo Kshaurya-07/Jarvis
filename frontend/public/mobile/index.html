@@ -144,6 +144,35 @@
               <button id="cancel-voice-btn" class="btn-cancel-voice">Cancel</button>
             </div>
 
+            <!-- Companion presence (Piece 5): a living avatar that reflects
+                 Jarvis's real state only — idle / listening / thinking /
+                 speaking. Pure CSS/SVG, no images; the state comes from a
+                 data-state attribute set by app.js from actual Companion
+                 state. Pinned above the chat stream, never blocking input. -->
+            <div id="companion-presence" class="presence" data-state="idle" role="status" aria-live="polite">
+              <div class="presence-avatar" aria-hidden="true">
+                <svg class="presence-svg" width="56" height="56" viewBox="0 0 56 56" fill="none" role="img" aria-label="Jarvis avatar">
+                  <defs>
+                    <radialGradient id="presence-core-grad" cx="35%" cy="35%" r="75%">
+                      <stop offset="0%" stop-color="#dbe2ff" />
+                      <stop offset="45%" stop-color="#4d6bff" />
+                      <stop offset="100%" stop-color="#2b3fbf" />
+                    </radialGradient>
+                  </defs>
+                  <circle class="presence-ring presence-ring-outer" cx="28" cy="28" r="26" />
+                  <circle class="presence-ring presence-ring-mid" cx="28" cy="28" r="20" />
+                  <g class="presence-orbit">
+                    <circle class="presence-dot" cx="28" cy="12" r="2.5" />
+                  </g>
+                  <circle class="presence-core" cx="28" cy="28" r="11" fill="url(#presence-core-grad)" />
+                </svg>
+              </div>
+              <div class="presence-meta">
+                <span class="presence-name">Jarvis</span>
+                <span id="presence-state" class="presence-state">Ready</span>
+              </div>
+            </div>
+
             <!-- Main Chat & Assistant Response Area -->
             <main id="chat-stream" class="chat-stream" role="log" aria-live="polite">
               <div id="chat-wordmark" class="chat-wordmark" aria-hidden="true">JARVIS</div>
