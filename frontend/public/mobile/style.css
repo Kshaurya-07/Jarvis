@@ -2280,6 +2280,100 @@ textarea.settings-input {
   text-decoration: underline;
 }
 
+/* --- Piece 26: Chat history search --- */
+/* A search row above the chat stream plus a results panel. Flat
+   cards on black, design tokens only, static — no motion effects,
+   so reduced-motion needs nothing special. The matched keyword is
+   highlighted with the accent tint, not a new colour. */
+.chat-history-search {
+  margin-bottom: 12px;
+}
+
+.chat-history-search .library-toolbar {
+  margin-bottom: 8px;
+}
+
+.chat-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chat-search-results[hidden] {
+  display: none;
+}
+
+.chat-search-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chat-search-result {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 10px 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  font-family: var(--font-sans);
+  text-align: left;
+  color: var(--text-primary);
+}
+
+.chat-search-result-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chat-search-result-role {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.chat-search-result-time {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.chat-search-result-snippet {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.chat-search-result-snippet mark {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.chat-search-result-full {
+  font-size: 0.85rem;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-search-result-full[hidden] {
+  display: none;
+}
+
+/* The message a search result jumped to: a static accent outline
+   that clears after a few seconds. No motion. */
+.chat-search-jump-highlight {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 /* --- Settings view --- */
 .settings-section {
   margin-bottom: 20px;

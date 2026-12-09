@@ -30,6 +30,34 @@ class ChatResponse(BaseModel):
     error: Optional[str] = None
 
 
+class ChatHistorySearchResult(BaseModel):
+    """One message matching a chat-history search (Piece 26).
+
+    ``role`` is ``"user"`` for the user's own message and ``"assistant"``
+    for a Jarvis reply. ``index`` is the message's 0-based position in
+    the signed-in user's full history, oldest first, so the caller can
+    locate the turn it belongs to.
+    """
+    role: str
+    content: str
+    created_at: Optional[str] = None
+    index: int
+
+
+class ChatHistorySearchResponse(BaseModel):
+    """Response for GET /api/chat/history/search (Piece 26).
+
+    ``limit`` is the hard cap on returned results (20); ``total`` is how
+    many of the user's messages matched overall, so ``has_more`` tells
+    the caller more matches exist beyond the returned page.
+    """
+    query: str
+    results: List[ChatHistorySearchResult] = Field(default_factory=list)
+    total: int
+    limit: int
+    has_more: bool
+
+
 class HealthResponse(BaseModel):
     """System health check status."""
     status: str

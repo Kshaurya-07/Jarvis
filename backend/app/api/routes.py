@@ -11,6 +11,7 @@ from app import __version__
 from app.api.schemas import (
     ChatRequest,
     ChatResponse,
+    ChatHistorySearchResponse,
     HealthResponse,
     ToolInfo,
     ToolExecutionInfo,
@@ -1546,6 +1547,43 @@ async def chat_history(
     oldest first."""
     messages = get_user_store().list_chat(user, limit=limit)
     return {"messages": messages, "count": len(messages)}
+
+
+# Piece 26: search the signed-in user's own chat history. Read-only — the
+# endpoint never modifies, deletes, or reorders history.
+CHAT_HISTORY_SEARCH_LIMIT = 20
+
+
+@router.get("/chat/history/search", response_model=ChatHistorySearchResponse, tags=["Agent"])
+async def search_chat_history(
+    q: str = Query("", description="Keyword or phrase to search for in the signed-in user's own chat history."),
+    user: UserIdentity = Depends(require_user),
+) -> ChatHistorySearchResponse:
+    """Search the signed-in user's own chat history for a keyword/phrase.
+
+    Case-insensitive; matches both the user's messages and Jarvis replies.
+    Results carry the message, who sent it (``user`` / ``assistant``), its
+    timestamp, and its position (``index``) in the user's full history.
+    Only the signed-in user's messages are ever searched — the query is
+    scoped to their namespace (see ``UserStore.search_chat``).
+    A missing or blank ``q`` is a 400, never a dump of all history.
+    At most ``CHAT_HISTORY_SEARCH_LIMIT`` results are returned; ``total``
+    and ``has_more`` say whether more matches exist.
+    """
+    query = (q or "").strip()
+    if not query:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A search query is required: pass ?q=<keyword or phrase>.",
+        )
+    data = get_user_store().search_chat(user, query, limit=CHAT_HISTORY_SEARCH_LIMIT)
+    return ChatHistorySearchResponse(
+        query=query,
+        results=data["results"],
+        total=data["total"],
+        limit=CHAT_HISTORY_SEARCH_LIMIT,
+        has_more=data["total"] > len(data["results"]),
+    )
 
 
 # --- Phase 6: Google OAuth, Gmail & Google Calendar Endpoints ---

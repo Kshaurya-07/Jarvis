@@ -448,6 +448,17 @@ class UserStore:
     def list_chat(self, user: UserIdentity, limit: int = 50) -> List[Dict[str, Any]]:
         raise NotImplementedError
 
+    def search_chat(self, user: UserIdentity, query: str, limit: int = 20) -> Dict[str, Any]:
+        """Case-insensitive substring search over the signed-in user's OWN
+        chat history (never another user's). Returns
+        ``{"results": [...], "total": int}`` where each result carries
+        ``role`` / ``content`` / ``created_at`` plus its 0-based ``index``
+        (position in the user's full history, oldest first) so the caller
+        can locate the turn. ``total`` is the number of matching messages
+        overall; only the first ``limit`` are returned. Read-only: history
+        is never modified, deleted, or reordered."""
+        raise NotImplementedError
+
     # -- action log --
     def append_action(self, user: UserIdentity, entry: Dict[str, Any]) -> None:
         raise NotImplementedError
@@ -1103,6 +1114,43 @@ class FileUserStore(UserStore):
             except Exception:
                 continue
         return out
+
+    def search_chat(self, user, query, limit=20):
+        # NOTE: the JSONL history has no content index — this is a
+        # straightforward linear scan of the signed-in user's OWN file
+        # only. Isolation is structural: _paths_for(user) resolves to a
+        # per-namespace file (sha256 of the Google sub), so no other
+        # user's lines are ever read. Do not invent an index here.
+        p = _paths_for(user).chat_history_file
+        if not p.exists():
+            return {"results": [], "total": 0}
+        try:
+            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        except Exception:
+            return {"results": [], "total": 0}
+        needle = query.lower()
+        results = []
+        total = 0
+        idx = -1
+        for ln in lines:
+            try:
+                rec = json.loads(ln)
+            except Exception:
+                continue
+            if not isinstance(rec, dict) or rec.get("role") not in ("user", "assistant"):
+                continue
+            idx += 1
+            content = rec.get("content") or ""
+            if needle in str(content).lower():
+                total += 1
+                if len(results) < limit:
+                    results.append({
+                        "role": rec["role"],
+                        "content": content,
+                        "created_at": rec.get("created_at"),
+                        "index": idx,
+                    })
+        return {"results": results, "total": total}
 
     # action log (JSONL)
     def append_action(self, user, entry):
@@ -1990,6 +2038,37 @@ class PostgresUserStore(UserStore):
                 "created_at": r["created_at"].isoformat() if r.get("created_at") else None}
                for r in reversed(rows)]
         return out
+
+    def search_chat(self, user, query, limit=20):
+        # Per-user isolation is structural: every predicate is scoped to
+        # this user's namespace (user_ns = sha256 of the Google sub), so
+        # no other user's rows can match. ILIKE gives case-insensitive
+        # matching; LIKE wildcards in the query are escaped so they match
+        # literally. The content column has no trigram/full-text index, so
+        # Postgres scans the user's own rows (bounded by the
+        # idx_chat_user_created index on user_ns) — acceptable at chat
+        # history scale; do not invent an index here.
+        escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        count_rows = self._fetch(
+            "SELECT COUNT(*) AS n FROM jarvis_chat_history "
+            "WHERE user_ns=%s AND content ILIKE %s ESCAPE '\\'",
+            (user.namespace, pattern),
+        )
+        total = int(count_rows[0]["n"]) if count_rows else 0
+        rows = self._fetch(
+            "SELECT role, content, created_at, "
+            "(SELECT COUNT(*) FROM jarvis_chat_history h2 WHERE h2.user_ns=%s "
+            "AND (h2.created_at, h2.id) < (h.created_at, h.id)) AS idx "
+            "FROM jarvis_chat_history h "
+            "WHERE h.user_ns=%s AND h.content ILIKE %s ESCAPE '\\' "
+            "ORDER BY h.created_at ASC, h.id ASC LIMIT %s",
+            (user.namespace, user.namespace, pattern, limit),
+        )
+        results = [{"role": r["role"], "content": r["content"],
+                    "created_at": r["created_at"].isoformat() if r.get("created_at") else None,
+                    "index": int(r["idx"])} for r in rows]
+        return {"results": results, "total": total}
 
     # action log
     def append_action(self, user, entry):
