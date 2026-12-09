@@ -57,11 +57,11 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v14: Piece 14 replay + speech progress — bump on each
+    # Caches app shell (v15: Piece 15 briefing notifications — bump on each
     # shell change so the new shell reaches users instead of the old
     # cached one).
-    assert "jarvis-mobile-v14" in sw_code
-    assert "jarvis-mobile-v13" not in sw_code
+    assert "jarvis-mobile-v15" in sw_code
+    assert "jarvis-mobile-v14" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -69,6 +69,7 @@ def test_mobile_service_worker_served(client):
     assert 'url.pathname.startsWith("/health")' in sw_code
 
     # Piece 8: push + notification-click handlers for reminder notifications.
+    # Piece 15: the same generic push handler also carries briefing pushes.
     assert 'addEventListener("push"' in sw_code
     assert 'addEventListener("notificationclick"' in sw_code
     assert "showNotification" in sw_code
@@ -147,11 +148,18 @@ def test_mobile_notifications_settings_section(client):
         "notifications-disable-btn",
         "notifications-test-btn",
         "notifications-test-status",
+        # Piece 15: briefing-notifications preference + manual send.
+        "briefing-notifications-toggle",
+        "briefing-send-btn",
+        "briefing-send-status",
     ):
         assert f'id="{el_id}"' in html
 
     # Honest subtext: no wake-the-device claim.
     assert "cannot wake your device on its own yet" in html
+    # Piece 15: briefing notifications are off by default, manual send only.
+    assert "Off by default" in html
+    assert "Send today's briefing" in html
 
 
 def test_mobile_notifications_js(client):
@@ -167,6 +175,9 @@ def test_mobile_notifications_js(client):
         "sendTestNotification",
         "checkDueReminders",
         "urlBase64ToUint8Array",
+        # Piece 15: briefing preference + manual send.
+        "setBriefingNotificationsPreference",
+        "sendTodaysBriefing",
     ):
         assert fn_name in js
 
@@ -176,6 +187,8 @@ def test_mobile_notifications_js(client):
         "/api/notifications/subscriptions",
         "/api/notifications/test",
         "/api/notifications/check-due",
+        "/api/notifications/briefing-preference",
+        "/api/notifications/send-briefing",
     ):
         assert endpoint in js
 

@@ -1537,6 +1537,12 @@ document.addEventListener("DOMContentLoaded", () => {
   const notificationsDisableBtn = document.getElementById("notifications-disable-btn");
   const notificationsTestBtn = document.getElementById("notifications-test-btn");
   const notificationsTestStatusEl = document.getElementById("notifications-test-status");
+  // Piece 15: daily-briefing notifications — a separate opt-in (off by
+  // default) on top of general push, plus a manual "send today's
+  // briefing" action. Real state only, like the rest of this section.
+  const briefingToggleEl = document.getElementById("briefing-notifications-toggle");
+  const briefingSendBtn = document.getElementById("briefing-send-btn");
+  const briefingSendStatusEl = document.getElementById("briefing-send-status");
   let notificationsStatus = null; // last /api/notifications/status response
 
   function setNotificationsStatus(msg) {
@@ -1545,6 +1551,14 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function setNotificationsTestStatus(msg) {
     if (notificationsTestStatusEl) notificationsTestStatusEl.textContent = msg || "";
+  }
+
+  function setBriefingSendStatus(msg) {
+    if (briefingSendStatusEl) briefingSendStatusEl.textContent = msg || "";
+  }
+
+  function showBriefingSendButton(show) {
+    if (briefingSendBtn) briefingSendBtn.style.display = show ? "" : "none";
   }
 
   function showNotificationsButtons(enable, disable, test) {
@@ -1573,16 +1587,19 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!meState.authenticated) {
       setNotificationsStatus("Sign in to manage notifications.");
       showNotificationsButtons(false, false, false);
+      showBriefingSendButton(false);
       return;
     }
     if (!notificationsSupported()) {
       setNotificationsStatus("Push notifications are not supported in this browser.");
       showNotificationsButtons(false, false, false);
+      showBriefingSendButton(false);
       return;
     }
     if (Notification.permission === "denied") {
       setNotificationsStatus("Notifications are blocked for this site — allow them in your browser settings.");
       showNotificationsButtons(false, false, false);
+      showBriefingSendButton(false);
       return;
     }
     setNotificationsStatus("Checking…");
@@ -1591,6 +1608,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (resp.status === 401) {
         setNotificationsStatus("Sign in to manage notifications.");
         showNotificationsButtons(false, false, false);
+        showBriefingSendButton(false);
         return;
       }
       if (!resp.ok) throw new Error("HTTP " + resp.status);
@@ -1598,18 +1616,86 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!notificationsStatus.vapid_configured) {
         setNotificationsStatus("Notifications are not set up on the server yet.");
         showNotificationsButtons(false, false, false);
+        showBriefingSendButton(false);
         return;
       }
+      // Piece 15: reflect the real briefing preference (default off) and
+      // only offer the manual send when a push subscription exists.
+      if (briefingToggleEl) briefingToggleEl.checked = !!notificationsStatus.briefing_notifications_enabled;
       if (notificationsStatus.enabled) {
         setNotificationsStatus("Notifications are on — Jarvis will notify you when a reminder is due.");
         showNotificationsButtons(false, true, true);
+        showBriefingSendButton(true);
       } else {
         setNotificationsStatus("Notifications are off.");
         showNotificationsButtons(true, false, false);
+        showBriefingSendButton(false);
       }
     } catch (err) {
       setNotificationsStatus("Couldn't check notification status — please try again.");
       showNotificationsButtons(false, false, false);
+      showBriefingSendButton(false);
+    }
+  }
+
+  // Piece 15: save the per-user briefing-notification preference. The
+  // checkbox is reverted if the save fails, so it never shows a state
+  // the server does not have.
+  async function setBriefingNotificationsPreference(enabled) {
+    setBriefingSendStatus("Saving…");
+    try {
+      const resp = await apiFetch("/api/notifications/briefing-preference", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: !!enabled }),
+      });
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const data = await resp.json();
+      if (briefingToggleEl) briefingToggleEl.checked = !!data.briefing_notifications_enabled;
+      setBriefingSendStatus(data.briefing_notifications_enabled
+        ? "Briefing notifications are on — at most once a day, when you send one."
+        : "Briefing notifications are off.");
+    } catch (err) {
+      if (briefingToggleEl) briefingToggleEl.checked = !enabled;
+      setBriefingSendStatus("Couldn't save that setting — please try again.");
+    }
+  }
+
+  // Piece 15: send today's real briefing as a push notification. Reports
+  // the server's real result — sent, already sent today, briefing
+  // notifications off, no devices subscribed, nothing to send, or a
+  // generation/send failure — and never claims a send that did not happen.
+  async function sendTodaysBriefing() {
+    setBriefingSendStatus("Sending…");
+    try {
+      const resp = await apiFetch("/api/notifications/send-briefing", { method: "POST" });
+      if (resp.status === 503) {
+        let detail = "";
+        try { detail = (await resp.json()).detail || ""; } catch (_) { /* plain 503 */ }
+        setBriefingSendStatus(detail || "No devices subscribed — enable notifications first.");
+        return;
+      }
+      if (resp.status === 500) {
+        setBriefingSendStatus("Couldn't generate the briefing — please try again.");
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const data = await resp.json();
+      if (data.status === "sent") {
+        setBriefingSendStatus("Briefing sent — check your notifications.");
+      } else if (data.status === "already_sent") {
+        setBriefingSendStatus("Today's briefing was already sent.");
+      } else if (data.status === "disabled") {
+        setBriefingSendStatus("Briefing notifications are off — turn them on above first.");
+      } else if (data.status === "empty") {
+        setBriefingSendStatus("Nothing to send: your briefing has no reminders or notes today.");
+      } else if (data.status === "failed") {
+        setBriefingSendStatus("Couldn't send the briefing — please try again.");
+      } else {
+        setBriefingSendStatus("Couldn't send the briefing — please try again.");
+      }
+    } catch (err) {
+      setBriefingSendStatus("Couldn't send the briefing — please try again.");
     }
   }
 
@@ -1740,6 +1826,9 @@ document.addEventListener("DOMContentLoaded", () => {
   if (notificationsEnableBtn) notificationsEnableBtn.addEventListener("click", enableNotifications);
   if (notificationsDisableBtn) notificationsDisableBtn.addEventListener("click", disableNotifications);
   if (notificationsTestBtn) notificationsTestBtn.addEventListener("click", sendTestNotification);
+  // Piece 15: briefing preference toggle + manual send.
+  if (briefingToggleEl) briefingToggleEl.addEventListener("change", () => setBriefingNotificationsPreference(briefingToggleEl.checked));
+  if (briefingSendBtn) briefingSendBtn.addEventListener("click", sendTodaysBriefing);
 
   if (apiBaseUrlInput) {
     apiBaseUrlInput.value = safeLocalGet(API_BASE_URL_KEY);

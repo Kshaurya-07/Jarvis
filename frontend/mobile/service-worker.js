@@ -1,5 +1,5 @@
 // Jarvis Mobile Companion Service Worker
-const CACHE_NAME = "jarvis-mobile-v14";
+const CACHE_NAME = "jarvis-mobile-v15";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -114,6 +114,8 @@ self.addEventListener("fetch", (event) => {
 });
 
 // Piece 8: proactive push notifications (Phase 1 — reminders only).
+// Piece 15: briefing pushes use the same generic handler (type
+// "briefing", no reminder_id); tapping one opens the Companion.
 // The server sends JSON {title, body, tag, url, type, reminder_id};
 // anything else falls back to plain text, then to a default body.
 // Piece 9: after showing the notification, the payload is also

@@ -151,12 +151,19 @@ from app.core.connectors_catalog import build_catalog, catalog_counts
 from app.core.push_notifications import (
     DeadSubscriptionError,
     add_subscription,
+    briefing_notifications_enabled,
     check_due_reminders,
     check_test_throttle,
+    format_briefing_push_body,
+    last_briefing_sent_date,
     list_subscriptions,
+    mark_briefing_sent,
     remove_all_subscriptions,
     remove_subscription,
+    send_briefing_notification,
     send_push,
+    set_briefing_notifications_enabled,
+    today_kolkata_date,
     vapid_configured,
 )
 from app.tools.google_workspace_tools import (
@@ -712,6 +719,11 @@ async def notifications_status(user: UserIdentity = Depends(require_user)):
         "vapid_public_key": settings.VAPID_PUBLIC_KEY if configured else None,
         "enabled": configured and len(subs) > 0,
         "subscriptions_count": len(subs),
+        # Piece 15: briefing notifications are a separate opt-in on top
+        # of general push (default off), with the date a briefing was
+        # last sent (Asia/Kolkata) for the once-per-day guard.
+        "briefing_notifications_enabled": briefing_notifications_enabled(user),
+        "briefing_last_sent_date": last_briefing_sent_date(user),
     }
 
 
@@ -836,6 +848,96 @@ async def notifications_check_due(user: UserIdentity = Depends(require_user)):
     result = check_due_reminders(user)
     result["throttled"] = False
     return result
+
+
+# --- Piece 15: Daily-Briefing Notifications (Phase 1 — manual send) ---
+
+@router.post("/notifications/briefing-preference", tags=["Notifications"])
+async def notifications_briefing_preference(request: Request, user: UserIdentity = Depends(require_user)):
+    """Enable or disable daily-briefing notifications for this user.
+
+    Briefing notifications are opt-in on top of general push and OFF by
+    default; disabling them stops briefing notifications. The body is
+    parsed by hand so a bad shape answers 400, never 422.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Request body must be valid JSON.",
+        )
+    if not isinstance(body, dict) or not isinstance(body.get("enabled"), bool):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Request body must be a JSON object with a boolean \"enabled\" field.",
+        )
+    enabled = set_briefing_notifications_enabled(user, body["enabled"])
+    return {"briefing_notifications_enabled": enabled}
+
+
+@router.post("/notifications/send-briefing", tags=["Notifications"])
+async def notifications_send_briefing(user: UserIdentity = Depends(require_user)):
+    """Generate the real daily briefing and send it as a push notification.
+
+    Phase 1 is manual send only — there is no background scheduler in
+    the serverless environment, so a briefing is delivered only when
+    this endpoint is called. The body is the real briefing text
+    (reminders + notes from the user's own account), truncated to a
+    notification-safe length with an honest "open Jarvis for the full
+    briefing" cue. Statuses (all 200 unless noted):
+
+    * ``disabled`` — briefing notifications are off for this user.
+    * ``already_sent`` — a briefing was already sent today (Asia/Kolkata).
+    * ``empty`` — the briefing has no reminders or notes to send about.
+    * ``sent`` — pushed to at least one subscription; the day is marked.
+    * ``failed`` — every subscription failed; the day is NOT marked, so
+      a retry is possible.
+
+    No subscription answers 503 (enable notifications first), an
+    unconfigured service answers 503, and a briefing that cannot be
+    generated answers 500. In every failure case NO notification is
+    sent — never a fake or empty briefing notification.
+    """
+    if not vapid_configured():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Push notifications are not configured on the server (VAPID keys missing).",
+        )
+    if not briefing_notifications_enabled(user):
+        return {
+            "status": "disabled",
+            "briefing_notifications_enabled": False,
+            "detail": "Briefing notifications are off — turn them on in Settings → Notifications first.",
+        }
+    today = today_kolkata_date()
+    last_sent = last_briefing_sent_date(user)
+    if last_sent == today:
+        return {"status": "already_sent", "date": today, "last_sent_date": last_sent}
+    subs = list_subscriptions(user)
+    if not subs:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="No push subscriptions: enable notifications in Settings → Notifications first.",
+        )
+    result = await build_daily_briefing(user=user)
+    if not result.success:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=result.error or "Failed to generate the daily briefing.",
+        )
+    body = format_briefing_push_body(result.output)
+    if body is None:
+        return {
+            "status": "empty",
+            "date": today,
+            "detail": "Nothing to send: your briefing has no reminders or notes today.",
+        }
+    delivery = send_briefing_notification(user, body)
+    if delivery["sent"] <= 0:
+        return {"status": "failed", "date": today, **delivery}
+    mark_briefing_sent(user, today)
+    return {"status": "sent", "date": today, "last_sent_date": today, **delivery}
 
 
 # --- Phase 4: Memory Endpoints ---

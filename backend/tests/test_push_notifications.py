@@ -184,6 +184,8 @@ def test_status_unconfigured(client, cloud):
         "vapid_public_key": None,
         "enabled": False,
         "subscriptions_count": 0,
+        "briefing_notifications_enabled": False,
+        "briefing_last_sent_date": None,
     }
 
 
@@ -501,3 +503,217 @@ def test_data_wipe_endpoint_removes_push_subscriptions(client, cloud, vapid):
         "confirm": True, "confirmation_text": "DELETE ALL DATA"})
     assert res.status_code == 200, res.text
     assert pn.list_subscriptions(USER_A) == []
+
+
+# --- Piece 15: daily-briefing notifications (Phase 1 — manual send) ---
+
+def _enable_briefing(client, user: UserIdentity):
+    res = client.post("/api/notifications/briefing-preference",
+                      headers=_auth_headers(user), json={"enabled": True})
+    assert res.status_code == 200, res.text
+    assert res.json() == {"briefing_notifications_enabled": True}
+    return res.json()
+
+
+def test_briefing_formatter_real_content_and_truncation():
+    out = {
+        "local_reminders": {"count": 3, "items": [
+            {"title": "Call Amma", "priority_status": "Due Today"},
+            {"title": "Buy milk", "priority_status": "Due Today"},
+            {"title": "Read chapter 5", "priority_status": "Upcoming"},
+        ]},
+        "local_notes": {"count": 2, "items": []},
+    }
+    body = pn.format_briefing_push_body(out)
+    assert body is not None
+    assert "Call Amma" in body and "Buy milk" in body
+    assert "1 more reminder upcoming" in body
+    assert "2 recent notes" in body
+    assert body.endswith("Open Jarvis for the full briefing.")
+    assert len(body) <= pn._BRIEFING_BODY_MAX_CHARS
+    # A very long briefing is truncated, never sent in full.
+    long_out = {
+        "local_reminders": {"count": 1, "items": [
+            {"title": "x" * 500, "priority_status": "Due Today"}]},
+        "local_notes": {"count": 0, "items": []},
+    }
+    long_body = pn.format_briefing_push_body(long_out)
+    assert long_body is not None
+    assert len(long_body) <= pn._BRIEFING_BODY_MAX_CHARS
+
+
+def test_briefing_formatter_empty_returns_none():
+    assert pn.format_briefing_push_body({
+        "local_reminders": {"count": 0, "items": []},
+        "local_notes": {"count": 0, "items": []},
+    }) is None
+    assert pn.format_briefing_push_body({}) is None
+    assert pn.format_briefing_push_body(None) is None
+    assert pn.format_briefing_push_body("not a dict") is None
+
+
+def test_briefing_preference_default_off_and_toggle(client, cloud, vapid):
+    assert pn.briefing_notifications_enabled(USER_A) is False
+    res = client.get("/api/notifications/status", headers=_auth_headers(USER_A))
+    assert res.json()["briefing_notifications_enabled"] is False
+    assert res.json()["briefing_last_sent_date"] is None
+    _enable_briefing(client, USER_A)
+    assert pn.briefing_notifications_enabled(USER_A) is True
+    # Toggling off again stops briefing notifications.
+    res = client.post("/api/notifications/briefing-preference",
+                      headers=_auth_headers(USER_A), json={"enabled": False})
+    assert res.status_code == 200
+    assert res.json() == {"briefing_notifications_enabled": False}
+    assert pn.briefing_notifications_enabled(USER_A) is False
+    # Per-user isolation.
+    _enable_briefing(client, USER_B)
+    assert pn.briefing_notifications_enabled(USER_A) is False
+    assert pn.briefing_notifications_enabled(USER_B) is True
+
+
+def test_briefing_preference_requires_auth_and_valid_body(client, cloud, vapid):
+    assert client.post("/api/notifications/briefing-preference",
+                       json={"enabled": True}).status_code == 401
+    assert client.post("/api/notifications/briefing-preference",
+                       headers=_auth_headers(USER_A), json={}).status_code == 400
+    assert client.post("/api/notifications/briefing-preference",
+                       headers=_auth_headers(USER_A),
+                       json={"enabled": "yes"}).status_code == 400
+
+
+def test_send_briefing_requires_auth(client, cloud, vapid):
+    assert client.post("/api/notifications/send-briefing").status_code == 401
+
+
+def test_send_briefing_503_when_vapid_unset(client, cloud):
+    _enable_briefing(client, USER_A)
+    res = client.post("/api/notifications/send-briefing", headers=_auth_headers(USER_A))
+    assert res.status_code == 503
+
+
+def test_send_briefing_disabled_when_preference_off(client, cloud, vapid, monkeypatch):
+    _subscribe(client, USER_A)
+    calls = []
+    monkeypatch.setattr(pn, "send_push", lambda s, p: calls.append(p) or True)
+    res = client.post("/api/notifications/send-briefing", headers=_auth_headers(USER_A))
+    assert res.status_code == 200
+    assert res.json()["status"] == "disabled"
+    assert calls == []  # nothing sent while the preference is off
+
+
+def test_send_briefing_no_subscription_is_503(client, cloud, vapid):
+    _enable_briefing(client, USER_A)
+    res = client.post("/api/notifications/send-briefing", headers=_auth_headers(USER_A))
+    assert res.status_code == 503
+    assert "enable notifications" in res.json()["detail"].lower()
+
+
+def test_send_briefing_sends_real_briefing_once_per_day(client, cloud, vapid, monkeypatch):
+    _subscribe(client, USER_A)
+    _enable_briefing(client, USER_A)
+    _create_reminder(client, USER_A, "Call Amma", "today at 6:00 PM")
+    calls = []
+
+    def fake_send(subscription, payload):
+        calls.append((subscription["endpoint"], payload))
+        return True
+
+    monkeypatch.setattr(pn, "send_push", fake_send)
+    res = client.post("/api/notifications/send-briefing", headers=_auth_headers(USER_A))
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["status"] == "sent"
+    assert data["sent"] == 1 and data["failed"] == 0 and data["pruned"] == 0
+    assert len(calls) == 1
+    endpoint, payload = calls[0]
+    assert endpoint == GOOD_SUB["endpoint"]
+    assert payload["type"] == "briefing"
+    assert payload["url"] == "/mobile/"
+    assert payload["tag"].startswith("jarvis-briefing-")
+    assert "Call Amma" in payload["body"]
+    assert "Open Jarvis for the full briefing" in payload["body"]
+    # The day is marked: a second send the same day is refused, with no
+    # second push.
+    res2 = client.post("/api/notifications/send-briefing", headers=_auth_headers(USER_A))
+    assert res2.status_code == 200
+    assert res2.json()["status"] == "already_sent"
+    assert len(calls) == 1
+    # Status reports the sent date.
+    status = client.get("/api/notifications/status", headers=_auth_headers(USER_A)).json()
+    assert status["briefing_last_sent_date"] == data["date"]
+
+
+def test_send_briefing_guard_uses_kolkata_day(client, cloud, vapid, monkeypatch):
+    """A briefing sent on a previous Kolkata date does not block today."""
+    import app.core.push_notifications as pnmod
+    _subscribe(client, USER_A)
+    _enable_briefing(client, USER_A)
+    _create_reminder(client, USER_A, "Call Amma", "today at 6:00 PM")
+    yesterday = (datetime.datetime.now(pnmod.USER_TZ)
+                 - datetime.timedelta(days=1)).date().isoformat()
+    pnmod.mark_briefing_sent(USER_A, yesterday)
+    calls = []
+    monkeypatch.setattr(pn, "send_push", lambda s, p: calls.append(p) or True)
+    res = client.post("/api/notifications/send-briefing", headers=_auth_headers(USER_A))
+    assert res.status_code == 200, res.text
+    assert res.json()["status"] == "sent"
+    assert len(calls) == 1
+
+
+def test_send_briefing_empty_briefing_sends_nothing(client, cloud, vapid, monkeypatch):
+    _subscribe(client, USER_A)
+    _enable_briefing(client, USER_A)
+    calls = []
+    monkeypatch.setattr(pn, "send_push", lambda s, p: calls.append(p) or True)
+    res = client.post("/api/notifications/send-briefing", headers=_auth_headers(USER_A))
+    assert res.status_code == 200
+    assert res.json()["status"] == "empty"
+    assert calls == []
+    assert pn.last_briefing_sent_date(USER_A) is None  # day not marked
+
+
+def test_send_briefing_generation_failure_sends_nothing(client, cloud, vapid, monkeypatch):
+    import app.api.routes as routes
+    from app.tools.base import ToolResult
+    _subscribe(client, USER_A)
+    _enable_briefing(client, USER_A)
+    calls = []
+    monkeypatch.setattr(pn, "send_push", lambda s, p: calls.append(p) or True)
+
+    async def failing_briefing(**kwargs):
+        return ToolResult(success=False, error="briefing boom")
+
+    monkeypatch.setattr(routes, "build_daily_briefing", failing_briefing)
+    res = client.post("/api/notifications/send-briefing", headers=_auth_headers(USER_A))
+    assert res.status_code == 500
+    assert calls == []
+    assert pn.last_briefing_sent_date(USER_A) is None
+
+
+def test_send_briefing_all_failed_does_not_mark_day(client, cloud, vapid, monkeypatch):
+    _subscribe(client, USER_A)
+    _enable_briefing(client, USER_A)
+    _create_reminder(client, USER_A, "Call Amma", "today at 6:00 PM")
+    monkeypatch.setattr(pn, "send_push", lambda s, p: False)
+    res = client.post("/api/notifications/send-briefing", headers=_auth_headers(USER_A))
+    assert res.status_code == 200
+    assert res.json()["status"] == "failed"
+    assert res.json()["sent"] == 0
+    assert pn.last_briefing_sent_date(USER_A) is None  # retry stays possible
+
+
+def test_send_briefing_prunes_dead_subscription(client, cloud, vapid, monkeypatch):
+    _subscribe(client, USER_A)
+    _enable_briefing(client, USER_A)
+    _create_reminder(client, USER_A, "Call Amma", "today at 6:00 PM")
+
+    def dead_send(subscription, payload):
+        raise pn.DeadSubscriptionError("gone")
+
+    monkeypatch.setattr(pn, "send_push", dead_send)
+    res = client.post("/api/notifications/send-briefing", headers=_auth_headers(USER_A))
+    assert res.status_code == 200
+    assert res.json()["status"] == "failed"
+    assert res.json()["pruned"] == 1
+    assert pn.list_subscriptions(USER_A) == []
+    assert pn.last_briefing_sent_date(USER_A) is None

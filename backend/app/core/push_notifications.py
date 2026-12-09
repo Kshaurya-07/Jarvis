@@ -37,6 +37,14 @@ USER_TZ = ZoneInfo("Asia/Kolkata")
 _MAX_SUBSCRIPTIONS_PER_USER = 10
 _PUSH_SUBSCRIPTIONS_KEY = "push_subscriptions"
 _PUSH_NOTIFIED_KEY = "push_notified_reminder_ids"
+# Piece 15: daily-briefing notifications. The preference is opt-in on top
+# of general push (default OFF, per user); the sent-date is the
+# once-per-day guard, stored as an Asia/Kolkata calendar date (YYYY-MM-DD).
+_BRIEFING_ENABLED_KEY = "briefing_notifications_enabled"
+_BRIEFING_LAST_SENT_KEY = "briefing_last_sent_date"
+# Notification bodies stay short: a summary plus an honest cue to open
+# Jarvis for the full briefing. Never the whole briefing, never invented.
+_BRIEFING_BODY_MAX_CHARS = 200
 
 # In-memory per-user throttle for the test/check endpoints: (namespace,
 # kind) -> monotonic timestamp of the last allowed call. Process-local
@@ -331,6 +339,143 @@ def mark_reminder_notified(user, reminder_id: str) -> None:
     if reminder_id not in ids:
         ids.append(reminder_id)
         _get_store().set_setting(user, _PUSH_NOTIFIED_KEY, ids)
+
+
+# ---------------------------------------------------------------------------
+# Piece 15: daily-briefing notifications (Phase 1 — manual send only)
+# ---------------------------------------------------------------------------
+
+def today_kolkata_date(now: Optional[datetime.datetime] = None) -> str:
+    """Today's calendar date in Asia/Kolkata, as YYYY-MM-DD.
+
+    The day boundary is Kolkata wall-clock, consistent with the due-time
+    handling above. An aware ``now`` may be passed by tests; naive values
+    are treated as UTC.
+    """
+    if now is None:
+        now = datetime.datetime.now(datetime.timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=datetime.timezone.utc)
+    return now.astimezone(USER_TZ).date().isoformat()
+
+
+def briefing_notifications_enabled(user) -> bool:
+    """Per-user briefing-notification preference. Default OFF: briefing
+    notifications are opt-in on top of general push, never on by default."""
+    try:
+        return bool(_get_store().get_setting(user, _BRIEFING_ENABLED_KEY))
+    except Exception:
+        return False
+
+
+def set_briefing_notifications_enabled(user, enabled: bool) -> bool:
+    """Store the per-user briefing-notification preference; returns it."""
+    value = bool(enabled)
+    _get_store().set_setting(user, _BRIEFING_ENABLED_KEY, value)
+    return value
+
+
+def last_briefing_sent_date(user) -> Optional[str]:
+    """The Kolkata date (YYYY-MM-DD) a briefing notification was last
+    sent for this user, or None if never sent."""
+    try:
+        value = _get_store().get_setting(user, _BRIEFING_LAST_SENT_KEY)
+    except Exception:
+        return None
+    return value if isinstance(value, str) and value else None
+
+
+def mark_briefing_sent(user, date_str: Optional[str] = None) -> str:
+    """Record that a briefing notification was sent for ``date_str``
+    (defaults to today in Asia/Kolkata). Returns the stored date."""
+    date_str = date_str or today_kolkata_date()
+    _get_store().set_setting(user, _BRIEFING_LAST_SENT_KEY, date_str)
+    return date_str
+
+
+def format_briefing_push_body(briefing_output: Any) -> Optional[str]:
+    """Build the notification body from a REAL briefing output dict
+    (the ``output`` of :func:`build_daily_briefing`).
+
+    Returns None when there is no content worth notifying about (no
+    reminders and no notes) — the caller must then send nothing, never
+    a fake or empty briefing notification. The body is a short summary
+    of the real briefing, truncated to a notification-safe length, with
+    an honest "open Jarvis for the full briefing" cue. Never invents
+    content: every word comes from the briefing's own items/counts.
+    """
+    if not isinstance(briefing_output, dict):
+        return None
+    reminders = briefing_output.get("local_reminders") or {}
+    notes = briefing_output.get("local_notes") or {}
+    if not isinstance(reminders, dict):
+        reminders = {}
+    if not isinstance(notes, dict):
+        notes = {}
+    items = reminders.get("items") or []
+    if not isinstance(items, list):
+        items = []
+    due_today = [
+        str(i.get("title", "")).strip()
+        for i in items
+        if isinstance(i, dict) and i.get("priority_status") == "Due Today"
+        and str(i.get("title", "")).strip()
+    ]
+    upcoming = len(items) - len(due_today)
+    notes_count = notes.get("count") or 0
+    if isinstance(notes_count, str):
+        try:
+            notes_count = int(notes_count)
+        except ValueError:
+            notes_count = 0
+    if not due_today and not items and not notes_count:
+        return None
+    parts: List[str] = []
+    if due_today:
+        parts.append("Due today: " + ", ".join(due_today))
+    if upcoming > 0:
+        parts.append(f"{upcoming} more reminder{'s' if upcoming != 1 else ''} upcoming")
+    elif items and not due_today:
+        parts.append(f"{len(items)} reminder{'s' if len(items) != 1 else ''} upcoming")
+    if notes_count:
+        parts.append(f"{notes_count} recent note{'s' if notes_count != 1 else ''}")
+    summary = ". ".join(parts)
+    body = f"Your daily briefing — {summary}. Open Jarvis for the full briefing."
+    if len(body) > _BRIEFING_BODY_MAX_CHARS:
+        body = body[: _BRIEFING_BODY_MAX_CHARS - 1].rstrip() + "…"
+    return body
+
+
+def send_briefing_notification(user, body: str) -> Dict[str, Any]:
+    """Send a briefing push to all of the user's subscriptions.
+
+    Same delivery rules as the reminder/test paths: dead subscriptions
+    (410/404) are pruned, failures are counted, and the caller decides
+    whether the send counts as "sent today" (only when ``sent > 0``).
+    Returns ``{"sent": int, "failed": int, "pruned": int}``.
+    """
+    subs = list_subscriptions(user)
+    date_str = today_kolkata_date()
+    payload = {
+        "title": "Jarvis — your daily briefing",
+        "body": body,
+        "tag": f"jarvis-briefing-{date_str}",
+        "url": "/mobile/",
+        "type": "briefing",
+    }
+    sent = 0
+    failed = 0
+    pruned = 0
+    for sub in list(subs):
+        try:
+            if send_push(sub, payload):
+                sent += 1
+            else:
+                failed += 1
+        except DeadSubscriptionError:
+            remove_subscription(user, sub.get("endpoint", ""))
+            pruned += 1
+    return {"sent": sent, "failed": failed, "pruned": pruned}
 
 
 # ---------------------------------------------------------------------------

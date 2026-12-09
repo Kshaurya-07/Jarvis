@@ -581,6 +581,13 @@
                 <button id="notifications-disable-btn" class="btn-secondary" style="width:100%; padding:0.5rem; cursor:pointer; display:none;">Disable notifications</button>
                 <button id="notifications-test-btn" class="btn-secondary" style="width:100%; padding:0.5rem; cursor:pointer; display:none;">Send a test notification</button>
                 <p id="notifications-test-status" class="key-status"></p>
+                <label class="setting-toggle" style="margin-top:0.75rem;">
+                  <input type="checkbox" id="briefing-notifications-toggle">
+                  <span class="toggle-label">Daily briefing notifications</span>
+                </label>
+                <p class="settings-subtext">Off by default. When on, Jarvis can send your real daily briefing as a notification — at most once a day, and only when you ask for it. There is no automatic schedule yet: use “Send today's briefing” below.</p>
+                <button id="briefing-send-btn" class="btn-secondary" style="width:100%; padding:0.5rem; cursor:pointer; display:none;">Send today's briefing</button>
+                <p id="briefing-send-status" class="key-status"></p>
               </section>
 
               <section class="settings-section">
