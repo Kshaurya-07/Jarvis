@@ -59,11 +59,10 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v28: Piece 28 Today's briefing card in the
-    # Companion — bump on each shell change so the new shell reaches
+    # Caches app shell (v29: Stream fix — bump on each shell change so the new shell reaches
     # users instead of the old cached one).
-    assert "jarvis-mobile-v28" in sw_code
-    assert "jarvis-mobile-v27" not in sw_code
+    assert "jarvis-mobile-v29" in sw_code
+    assert "jarvis-mobile-v28" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
