@@ -341,13 +341,95 @@ def test_companion_can_confirm_extension_planned_action(client, cloud):
     assert res.json()["success"] is True
 
 
+# --- Piece 21: Companion listing of extension-staged pending actions -----
+
+def _stage_extension_navigation(client, ext_headers):
+    """Approve a domain and stage a navigate action as the extension user."""
+    res = client.post("/api/browser/approve-domain", headers=ext_headers,
+                      json={"domain": "example.com"})
+    assert res.status_code == 200, res.text
+    planned = client.post("/api/browser/plan-action", headers=ext_headers, json={
+        "action_type": "navigate",
+        "url": "https://example.com/page",
+        "approved_domain": "example.com"})
+    assert planned.status_code == 200, planned.text
+    assert planned.json()["requires_confirmation"] is True
+    return planned.json()["confirmation_id"]
+
+
+def test_companion_lists_extension_staged_pending_action(client, cloud):
+    """Piece 21: an extension-staged action appears in the Companion's
+    pending list for the same user, labelled "extension" — and nowhere
+    else."""
+    issued_a = _issue(client, USER_A)
+    ext_a = _ext_headers(issued_a["token"])
+    conf_id = _stage_extension_navigation(client, ext_a)
+
+    # Same user, Google-signed-in Companion: sees it, labelled extension.
+    res = client.get("/api/confirm/pending", headers=_jwt_headers(USER_A))
+    assert res.status_code == 200, res.text
+    items = res.json()
+    assert [i["confirmation_id"] for i in items] == [conf_id]
+    assert items[0]["source"] == "extension"
+    assert items[0]["tool_name"] == "browser_navigate"
+
+    # Same user, extension token: sees it too.
+    res = client.get("/api/confirm/pending", headers=ext_a)
+    assert res.status_code == 200, res.text
+    assert [i["confirmation_id"] for i in res.json()] == [conf_id]
+
+    # Another Google user: never sees it.
+    res = client.get("/api/confirm/pending", headers=_jwt_headers(USER_B))
+    assert res.status_code == 200, res.text
+    assert res.json() == []
+
+    # Another user's extension token: never sees it.
+    issued_b = _issue(client, USER_B)
+    res = client.get("/api/confirm/pending",
+                     headers=_ext_headers(issued_b["token"]))
+    assert res.status_code == 200, res.text
+    assert res.json() == []
+
+    # No auth at all: still 401.
+    assert client.get("/api/confirm/pending").status_code == 401
+
+    # Clean up: deny the staged action so later tests start with an
+    # empty pending list (the manager is a process-global singleton).
+    res = client.post("/api/confirm", headers=_jwt_headers(USER_A), json={
+        "confirmation_id": conf_id, "approve": False})
+    assert res.status_code == 200, res.text
+
+
+def test_companion_can_approve_extension_staged_action(client, cloud):
+    """Piece 21: the Companion Approve flow works for an extension-staged
+    action (the navigate is staged for the extension on execution), and
+    the action is consumed afterwards."""
+    issued = _issue(client, USER_A)
+    ext = _ext_headers(issued["token"])
+    conf_id = _stage_extension_navigation(client, ext)
+
+    res = client.post("/api/confirm", headers=_jwt_headers(USER_A), json={
+        "confirmation_id": conf_id, "approve": True})
+    assert res.status_code == 200, res.text
+    assert res.json()["success"] is True
+    assert res.json()["tool_result"]["output"]["status"] == "pending_extension"
+
+    # Consumed: no longer listed for anyone.
+    res = client.get("/api/confirm/pending", headers=_jwt_headers(USER_A))
+    assert res.status_code == 200, res.text
+    assert res.json() == []
+
+
 def test_extension_token_does_not_authenticate_non_extension_endpoints(client, cloud):
     issued = _issue(client, USER_A)
     ext = _ext_headers(issued["token"])
     assert client.post("/api/chat", headers=ext,
                        json={"message": "hello"}).status_code == 401
     assert client.get("/api/reminders", headers=ext).status_code == 401
-    assert client.get("/api/confirm/pending", headers=ext).status_code == 401
+    # Piece 21: /api/confirm/pending IS extension-authenticated by design
+    # (an extension holder lists their own namespace's pending actions),
+    # so it is not asserted 401 here — see
+    # test_companion_lists_extension_staged_pending_action.
     assert client.post("/api/reminders", headers=ext, json={
         "title": "x", "due_time": "tomorrow at 10:00"}).status_code == 401
 

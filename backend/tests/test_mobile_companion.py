@@ -57,11 +57,11 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v20: Piece 20 browser extension → cloud backend —
-    # bump on each shell change so the new shell reaches users instead of
-    # the old cached one).
-    assert "jarvis-mobile-v20" in sw_code
-    assert "jarvis-mobile-v19" not in sw_code
+    # Caches app shell (v21: Piece 21 Companion listing of extension-staged
+    # pending actions — bump on each shell change so the new shell reaches
+    # users instead of the old cached one).
+    assert "jarvis-mobile-v21" in sw_code
+    assert "jarvis-mobile-v20" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -1862,3 +1862,32 @@ def test_mobile_companion_piece17_trace_panel_css(client):
     trace_rules = [part.split("}")[0] for part in css.split(".trace-")[1:]]
     assert trace_rules
     assert all("animation" not in rule for rule in trace_rules)
+
+
+def test_mobile_companion_piece21_extension_source_badge_js(client):
+    """Piece 21: both confirmation renderers (Activity list and chat card)
+    show a "via Browser extension" chip only for extension-staged
+    actions (source === "extension")."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    assert "via Browser extension" in js
+    assert js.count("via Browser extension") == 2
+    assert 'action.source === "extension"' in js
+    assert js.count('action.source === "extension"') == 2
+    assert "confirmation-source" in js
+
+
+def test_mobile_companion_piece21_extension_source_badge_css(client):
+    """Piece 21: the source chip is a muted, static pill — no animation,
+    design tokens only."""
+    res = client.get("/mobile/style.css")
+    assert res.status_code == 200
+    css = res.text
+
+    assert ".confirmation-source" in css
+    rule = css.split(".confirmation-source")[1].split("}")[0]
+    assert "var(--text-secondary)" in rule
+    assert "var(--radius-pill)" in rule
+    assert "animation" not in rule

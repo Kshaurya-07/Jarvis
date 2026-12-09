@@ -73,6 +73,10 @@ class PendingActionInfo(BaseModel):
     arguments: Dict[str, Any]
     created_at: float
     expires_at: float
+    # Piece 21: where the action was staged from — "companion",
+    # "extension", or "local" — so the Companion can label
+    # extension-staged actions ("via Browser extension").
+    source: str = "local"
 
 
 class PageReadRequest(BaseModel):

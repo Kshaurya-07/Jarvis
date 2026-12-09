@@ -1462,6 +1462,18 @@ textarea.settings-input {
   margin-bottom: 4px;
 }
 
+/* Piece 21: source chip on a confirmation card — marks actions staged
+   by the browser extension so the user can tell them apart. */
+.confirmation-source {
+  display: inline-block;
+  margin-bottom: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  color: var(--text-secondary);
+  font-size: 0.7rem;
+}
+
 .confirmation-desc {
   font-size: 0.82rem;
   color: var(--text-secondary);

@@ -651,9 +651,14 @@ async def get_recent_actions(
 
 @router.get("/confirm/pending", response_model=List[PendingActionInfo], tags=["Confirmation"])
 async def get_pending_confirmations(
-    user: UserIdentity = Depends(require_user)
+    user: UserIdentity = Depends(require_extension_user)
 ) -> List[PendingActionInfo]:
-    """List all actions currently waiting for explicit user confirmation."""
+    """List all actions currently waiting for explicit user confirmation.
+
+    Piece 21: accepts the extension token as well as a Google session,
+    so an extension-token holder can list their own namespace's pending
+    actions — and only their own (see ConfirmationManager.list_pending).
+    """
     pending = confirmation_manager.list_pending(user=user)
     return [
         PendingActionInfo(
@@ -663,6 +668,7 @@ async def get_pending_confirmations(
             arguments=p.arguments,
             created_at=p.created_at,
             expires_at=p.expires_at,
+            source=p.source,
         )
         for p in pending
     ]

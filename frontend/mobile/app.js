@@ -2845,6 +2845,7 @@ document.addEventListener("DOMContentLoaded", () => {
     card.className = "confirmation-card";
     card.innerHTML = `
       <h4>Action Confirmation Required</h4>
+      ${action.source === "extension" ? '<span class="confirmation-source">via Browser extension</span>' : ""}
       <p class="confirmation-desc">${escapeHtml(action.description || action.tool_name)}</p>
       <div class="confirmation-buttons">
         <button class="btn-confirm" data-id="${action.confirmation_id}">Approve</button>
@@ -3773,6 +3774,7 @@ document.addEventListener("DOMContentLoaded", () => {
     card.className = "confirmation-card";
     card.innerHTML = `
       <h4>Action Confirmation Required</h4>
+      ${action.source === "extension" ? '<span class="confirmation-source">via Browser extension</span>' : ""}
       <p class="confirmation-desc">${escapeHtml(action.description || action.tool_name)}</p>
       <div class="confirmation-buttons">
         <button class="btn-confirm" data-id="${action.confirmation_id}">Approve</button>
