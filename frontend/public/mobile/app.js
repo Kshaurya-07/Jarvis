@@ -3779,7 +3779,7 @@ document.addEventListener("DOMContentLoaded", () => {
     closeSidebar();
     // Lazy-load each view's data when it is first shown.
     if (name === "ideas") loadIdeas();
-    if (name === "library") loadLibraryTab(libraryTab);
+    if (name === "library") { loadLibraryTab(libraryTab); loadBriefing(); }
     if (name === "connectors") loadConnectorsCatalog();
     if (name === "activity") loadActivity();
     if (name === "devices") { loadDevices(); startDevicesAutoRefresh(); }
@@ -4264,6 +4264,271 @@ document.addEventListener("DOMContentLoaded", () => {
       if (remindersStatusEl) remindersStatusEl.textContent = "Couldn't load your reminders — please try again.";
     }
   }
+
+  // --- Piece 28: Today's briefing card (Library view) ---
+  // Reads the same real briefing the 07:00 push sends — GET
+  // /api/notifications/briefing returns build_daily_briefing's output
+  // AS-IS plus top-level `date` and `empty` — and shows it on a card
+  // above the Library tabs. Read-only: it never sends a briefing, and
+  // it never shows an item that is not in the response.
+  //
+  // Listen reads the briefing aloud through the EXISTING spoken-reply
+  // path (speakResponse → speechSynthesis, with the avatar's speaking
+  // state from its onstart/onend). No second TTS path exists: Pause /
+  // Resume are the existing pauseSpeech()/resumeSpeech(), and Stop is
+  // the same cancel sequence as the chat Stop button. The chat
+  // operation bar lives in the Chat view, so the card carries its own
+  // Pause / Resume / Stop buttons while the briefing is being read.
+  const BRIEFING_SIGNIN = "Sign in to see your briefing.";
+  const BRIEFING_UNAVAILABLE = "Briefing is not available right now.";
+  const BRIEFING_EMPTY = "Nothing to brief today — add a reminder or a note.";
+  const BRIEFING_NO_TTS = "Your browser doesn't support speech — the briefing is shown as text above.";
+  const BRIEFING_NOTHING_SPEAKABLE = "There's nothing to read aloud today.";
+  const briefingCardEl = document.getElementById("briefing-card");
+  const briefingDateEl = document.getElementById("briefing-date");
+  const briefingStatusEl = document.getElementById("briefing-status");
+  const briefingContentEl = document.getElementById("briefing-content");
+  const briefingListenBtn = document.getElementById("briefing-listen-btn");
+  const briefingPauseBtn = document.getElementById("briefing-pause-btn");
+  const briefingResumeBtn = document.getElementById("briefing-resume-btn");
+  const briefingStopBtn = document.getElementById("briefing-stop-btn");
+  const briefingRefreshBtn = document.getElementById("briefing-refresh-btn");
+  // Plain-words text built from the loaded briefing, or null when there
+  // is nothing to read. The live utterance is tracked by its speech
+  // sequence token: a newer utterance (a chat reply, a Replay) ends
+  // the listen, and the watch below ends it when the speech API
+  // reports nothing speaking and nothing queued.
+  let briefingSpeakableText = null;
+  let briefingListening = false;
+  let briefingSpeechSeq = 0;
+  let briefingListenTimer = null;
+  const BRIEFING_LISTEN_POLL_MS = 400;
+
+  function briefingDateWords(isoDate) {
+    // "2026-12-09" -> "9 December 2026", for speaking in plain words.
+    // Anything unparseable is omitted from speech, never guessed.
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate || "");
+    if (!m) return "";
+    const months = ["January", "February", "March", "April", "May", "June",
+      "July", "August", "September", "October", "November", "December"];
+    const month = months[parseInt(m[2], 10) - 1];
+    const day = parseInt(m[3], 10);
+    if (!month || !day) return "";
+    return day + " " + month + " " + m[1];
+  }
+
+  function buildBriefingSpeakableText(parts) {
+    // Plain words only — speakResponse strips markdown itself, so this
+    // builds from the response fields and nothing else.
+    if (parts.textShape) return "Today's briefing. " + parts.textShape;
+    const lines = [];
+    const dateWords = briefingDateWords(parts.date);
+    lines.push(dateWords ? "Today's briefing for " + dateWords + "." : "Today's briefing.");
+    if (parts.reminders.length) {
+      lines.push("Reminders:");
+      parts.reminders.forEach((r) => {
+        let line = (r.title || "Untitled reminder").trim();
+        if (r.due_time) line += ", due " + r.due_time;
+        const label = (r.recurrence_label || "").trim();
+        if (label) line += ", " + label;
+        lines.push(line + ".");
+      });
+    }
+    if (parts.notes.length) {
+      lines.push("Notes:");
+      parts.notes.forEach((n) => {
+        let line = (n.title || "Untitled note").trim();
+        const tasks = (n.tasks_preview || []).filter(Boolean);
+        if (tasks.length) line += ": " + tasks.join(", ");
+        lines.push(line + ".");
+      });
+    }
+    return lines.join(" ");
+  }
+
+  function refreshBriefingListenButtons() {
+    if (!briefingListenBtn) return;
+    // Listen doubles as Stop while the briefing is being read. With no
+    // speech API the button says so plainly instead of failing silently.
+    if (!("speechSynthesis" in window)) {
+      briefingListenBtn.textContent = "Listen unavailable";
+      briefingListenBtn.disabled = true;
+    } else {
+      briefingListenBtn.textContent = briefingListening ? "Stop" : "Listen";
+      briefingListenBtn.disabled = !briefingListening && !briefingSpeakableText;
+    }
+    // Pause / Resume are the existing chat controls, offered only while
+    // the briefing is the live utterance — and Pause only where the
+    // existing pause path is available (TTS toggle on + speech API).
+    // The watch below refreshes these every tick, so a pause that takes
+    // effect a tick late is still reflected.
+    const showPauseResume = briefingListening && speechPauseAvailable();
+    if (briefingPauseBtn) briefingPauseBtn.style.display = (showPauseResume && !presencePaused) ? "" : "none";
+    if (briefingResumeBtn) briefingResumeBtn.style.display = (showPauseResume && presencePaused) ? "" : "none";
+    if (briefingStopBtn) briefingStopBtn.style.display = briefingListening ? "" : "none";
+  }
+
+  function stopBriefingListenWatch() {
+    if (briefingListenTimer) { clearInterval(briefingListenTimer); briefingListenTimer = null; }
+  }
+
+  function setBriefingListening(listening) {
+    briefingListening = listening;
+    if (!listening) stopBriefingListenWatch();
+    refreshBriefingListenButtons();
+  }
+
+  function startBriefingListenWatch() {
+    stopBriefingListenWatch();
+    briefingListenTimer = setInterval(() => {
+      if (!briefingListening) { stopBriefingListenWatch(); return; }
+      // A newer utterance superseded the briefing read.
+      if (speechProgressCurrentSeq !== briefingSpeechSeq) { setBriefingListening(false); return; }
+      // The read is over when the speech API reports nothing speaking
+      // and nothing queued. Paused counts as speaking (speaking stays
+      // true while paused), so a pause never ends the listen early;
+      // the not-yet-started gap is covered by pending.
+      if ("speechSynthesis" in window) {
+        const synth = window.speechSynthesis;
+        if (!synth.speaking && !synth.pending) { setBriefingListening(false); return; }
+      }
+      refreshBriefingListenButtons();
+    }, BRIEFING_LISTEN_POLL_MS);
+  }
+
+  function stopBriefingSpeech() {
+    // Same stop sequence as the chat Stop button (Piece 13): cancel
+    // the utterance, clear any pause, drop the speaking state and any
+    // per-word progress. A stopped read-aloud is never celebrated as
+    // a completed turn.
+    clearPausedState();
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    presenceSpeaking = false;
+    presenceDoneAfterSpeaking = false;
+    resetSpeechProgress();
+    setBriefingListening(false);
+    updatePresence();
+  }
+
+  function onBriefingListenClick() {
+    // Listen doubles as Stop while the briefing is being read.
+    if (briefingListening) { stopBriefingSpeech(); return; }
+    if (!("speechSynthesis" in window)) {
+      if (briefingStatusEl) briefingStatusEl.textContent = BRIEFING_NO_TTS;
+      return;
+    }
+    if (!briefingSpeakableText || !cleanSpeechText(briefingSpeakableText)) {
+      if (briefingStatusEl) briefingStatusEl.textContent = BRIEFING_NOTHING_SPEAKABLE;
+      return;
+    }
+    // A fresh listen supersedes a paused chat reply exactly as Replay
+    // does: the pause ends first, then speakResponse cancels any speech
+    // still in flight. The avatar's speaking state comes from
+    // speakResponse's own onstart/onend — nothing here sets it.
+    if (presencePaused) clearPausedState();
+    if (speakResponse(briefingSpeakableText)) {
+      briefingListening = true;
+      briefingSpeechSeq = speechProgressCurrentSeq;
+      startBriefingListenWatch();
+      refreshBriefingListenButtons();
+    }
+  }
+
+  function renderBriefing(data) {
+    // The endpoint returns build_daily_briefing's output AS-IS plus
+    // top-level date/empty; tolerate a {output: ...} wrap and a plain
+    // {text} shape, and never render an item that is not in the
+    // response.
+    const b = (data && data.output && typeof data.output === "object") ? data.output : (data || {});
+    const date = (data && data.date) || b.date || "";
+    if (briefingDateEl) briefingDateEl.textContent = date || "";
+    const emptyFlag = (data && data.empty === true) || b.empty === true;
+    const textShape = typeof b.text === "string" ? b.text.trim() : "";
+    const reminders = (b.local_reminders && Array.isArray(b.local_reminders.items)) ? b.local_reminders.items : [];
+    const notes = (b.local_notes && Array.isArray(b.local_notes.items)) ? b.local_notes.items : [];
+    const hasItems = reminders.length > 0 || notes.length > 0 || !!textShape;
+    if (emptyFlag || !hasItems) {
+      if (briefingStatusEl) briefingStatusEl.textContent = BRIEFING_EMPTY;
+      if (briefingContentEl) briefingContentEl.innerHTML = "";
+      briefingSpeakableText = null;
+      refreshBriefingListenButtons();
+      return;
+    }
+    if (briefingStatusEl) briefingStatusEl.textContent = "";
+    if (briefingContentEl) {
+      briefingContentEl.innerHTML = "";
+      if (textShape) {
+        const p = document.createElement("p");
+        p.className = "briefing-text";
+        p.textContent = textShape;
+        briefingContentEl.appendChild(p);
+      }
+      if (reminders.length) {
+        const h = document.createElement("h4");
+        h.className = "briefing-section-title";
+        h.textContent = "Reminders";
+        briefingContentEl.appendChild(h);
+        reminders.forEach((r) => {
+          const label = (r.recurrence_label || "").trim();
+          const meta = [r.due_time || "", label].filter(Boolean).join(" · ");
+          briefingContentEl.appendChild(renderLibraryItem({
+            title: r.title || "Untitled reminder",
+            chip: r.priority_status || "",
+            meta: meta,
+            body: r.notes || "",
+          }));
+        });
+      }
+      if (notes.length) {
+        const h = document.createElement("h4");
+        h.className = "briefing-section-title";
+        h.textContent = "Notes";
+        briefingContentEl.appendChild(h);
+        notes.forEach((n) => {
+          const tasks = (n.tasks_preview || []).filter(Boolean);
+          briefingContentEl.appendChild(renderLibraryItem({
+            title: n.title || "Untitled note",
+            meta: n.filename || "",
+            body: tasks.join(" "),
+          }));
+        });
+      }
+    }
+    briefingSpeakableText = buildBriefingSpeakableText({ date, textShape, reminders, notes });
+    refreshBriefingListenButtons();
+  }
+
+  async function loadBriefing() {
+    if (!briefingCardEl) return;
+    // A refresh while the briefing is being read stops the old read —
+    // its text is about to be replaced.
+    if (briefingListening) stopBriefingSpeech();
+    if (briefingStatusEl) briefingStatusEl.textContent = "Loading today's briefing…";
+    if (briefingContentEl) briefingContentEl.innerHTML = "";
+    try {
+      const resp = await apiFetch("/api/notifications/briefing", { cache: "no-store" });
+      if (resp.status === 401) {
+        if (briefingStatusEl) briefingStatusEl.textContent = BRIEFING_SIGNIN;
+        if (briefingContentEl) briefingContentEl.innerHTML = "";
+        briefingSpeakableText = null;
+        refreshBriefingListenButtons();
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      renderBriefing(await resp.json());
+    } catch (e) {
+      if (briefingStatusEl) briefingStatusEl.textContent = BRIEFING_UNAVAILABLE;
+      if (briefingContentEl) briefingContentEl.innerHTML = "";
+      briefingSpeakableText = null;
+      refreshBriefingListenButtons();
+    }
+  }
+
+  if (briefingListenBtn) briefingListenBtn.addEventListener("click", onBriefingListenClick);
+  if (briefingPauseBtn) briefingPauseBtn.addEventListener("click", pauseSpeech);
+  if (briefingResumeBtn) briefingResumeBtn.addEventListener("click", resumeSpeech);
+  if (briefingStopBtn) briefingStopBtn.addEventListener("click", stopBriefingSpeech);
+  if (briefingRefreshBtn) briefingRefreshBtn.addEventListener("click", loadBriefing);
 
   // --- Activity view: pending confirmations + audit trail ---
   async function loadActivity() {

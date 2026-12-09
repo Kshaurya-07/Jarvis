@@ -59,11 +59,11 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v27: Piece 27 quick-action shortcuts in the
+    # Caches app shell (v28: Piece 28 Today's briefing card in the
     # Companion — bump on each shell change so the new shell reaches
     # users instead of the old cached one).
-    assert "jarvis-mobile-v27" in sw_code
-    assert "jarvis-mobile-v26" not in sw_code
+    assert "jarvis-mobile-v28" in sw_code
+    assert "jarvis-mobile-v27" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -2876,3 +2876,207 @@ def test_mobile_companion_piece27_shortcuts_fixture_contract(client):
     assert "sc-1" not in js
     assert "sc-3" not in js
     assert "Morning briefing" not in js
+
+
+def test_mobile_companion_piece28_briefing_html(client):
+    """Piece 28: the Library view has a Today's briefing card above the
+    tabs, with date, status, content and Listen / Pause / Resume /
+    Stop / Refresh controls."""
+    res = client.get("/mobile/")
+    assert res.status_code == 200
+    html = res.text
+
+    assert 'id="briefing-card"' in html
+    assert 'id="briefing-date"' in html
+    assert 'id="briefing-status"' in html
+    assert 'id="briefing-content"' in html
+    assert 'id="briefing-listen-btn"' in html
+    assert 'id="briefing-pause-btn"' in html
+    assert 'id="briefing-resume-btn"' in html
+    assert 'id="briefing-stop-btn"' in html
+    assert 'id="briefing-refresh-btn"' in html
+    assert "Today's briefing" in html
+    # The card lives in the Library view, above the Notes / Memories /
+    # Reminders tabs — not in Chat, and not in the push-briefing
+    # Settings section.
+    assert html.index('id="view-library"') < html.index('id="briefing-card"') < html.index('id="library-tab-notes"')
+    assert html.index('id="briefing-card"') < html.index('id="view-connectors"')
+    # Read-only card: its own markup never claims to send a briefing.
+    card = html.split('id="briefing-card"')[1].split('<div class="tabs"')[0]
+    assert "Send" not in card
+    assert "send-briefing" not in card
+
+
+def test_mobile_companion_piece28_briefing_js(client):
+    """Piece 28: the Companion fetches GET /api/notifications/briefing
+    when the Library view is shown (and on Refresh), renders only what
+    the response holds, and reads it aloud through the EXISTING
+    spoken-reply path — no second TTS path."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    # The one real source: GET /api/notifications/briefing through apiFetch.
+    assert 'apiFetch("/api/notifications/briefing", { cache: "no-store" })' in js
+    assert "loadBriefing" in js
+    assert "renderBriefing" in js
+    # Loaded when the Library view is shown, and on Refresh.
+    assert 'if (name === "library") { loadLibraryTab(libraryTab); loadBriefing(); }' in js
+    assert 'briefingRefreshBtn.addEventListener("click", loadBriefing)' in js
+
+    # Listen reuses the EXISTING spoken-reply path: speakResponse, the
+    # same function chat replies and Replay use. There is exactly one
+    # SpeechSynthesisUtterance construction and one speak() call in the
+    # whole file — both inside speakResponse — so the briefing builds
+    # no parallel TTS.
+    assert "speakResponse(briefingSpeakableText)" in js
+    assert js.count("new SpeechSynthesisUtterance") == 1
+    assert js.count("window.speechSynthesis.speak") == 1
+    # The speakable string is built from the response fields only.
+    assert "buildBriefingSpeakableText" in js
+    assert "briefingSpeakableText" in js
+    # Pause / Resume are the existing chat controls, wired directly —
+    # the briefing code does not reimplement pausing.
+    assert 'briefingPauseBtn.addEventListener("click", pauseSpeech)' in js
+    assert 'briefingResumeBtn.addEventListener("click", resumeSpeech)' in js
+    # Stop cancels through speechSynthesis.cancel, like the chat Stop.
+    assert "stopBriefingSpeech" in js
+    assert 'briefingStopBtn.addEventListener("click", stopBriefingSpeech)' in js
+    assert "window.speechSynthesis.cancel()" in js
+    # The avatar's speaking state comes from speakResponse's own
+    # onstart/onend: the Piece 28 block never sets presenceSpeaking
+    # true itself, and never fakes a "task done" celebration.
+    piece28_js = js.split("// --- Piece 28")[1].split("// --- Activity view")[0]
+    assert "presenceSpeaking = true" not in piece28_js
+    assert "presenceDoneAfterSpeaking = true" not in piece28_js
+    assert "showPresenceDone" not in piece28_js
+
+    # The contract fields are all consumed: build_daily_briefing's
+    # output AS-IS (local_reminders / local_notes with items), plus the
+    # top-level date / empty, plus the plain {text} shape.
+    for field in ("data.date", "data.empty", "b.local_reminders",
+                  "b.local_notes", "local_reminders.items",
+                  "local_notes.items", "r.recurrence_label",
+                  "r.priority_status", "r.due_time", "n.tasks_preview",
+                  "b.text"):
+        assert field in js
+
+    # Honest states, no invented briefing items.
+    assert "Sign in to see your briefing." in js
+    assert "Briefing is not available right now." in js
+    assert "Nothing to brief today — add a reminder or a note." in js
+    assert "Your browser doesn't support speech" in js
+    assert "Listen unavailable" in js
+    assert "BRIEFING_SIGNIN" in js
+    assert "BRIEFING_UNAVAILABLE" in js
+    assert "BRIEFING_EMPTY" in js
+    # 401 is signed-out, not a generic failure.
+    assert "resp.status === 401" in js
+
+
+def test_mobile_companion_piece28_briefing_css(client):
+    """Piece 28: briefing-card styling uses design tokens only and is
+    static (no animation)."""
+    res = client.get("/mobile/style.css")
+    assert res.status_code == 200
+    css = res.text
+
+    for cls in (".briefing-card", ".briefing-card-head", ".briefing-date",
+                ".briefing-content", ".briefing-section-title",
+                ".briefing-text", ".briefing-actions"):
+        assert cls in css
+    # Tokens only: secondary label text, mono date.
+    piece28_css = css.split("/* --- Piece 28")[1].split("/* --- Connectors view --- */")[0]
+    assert "var(--text-secondary)" in piece28_css
+    assert "var(--font-mono)" in piece28_css
+    # Static: no animation, no hardcoded palette in the Piece 28 rules.
+    assert "animation" not in piece28_css
+    assert "#000000" not in piece28_css
+    assert "#4d6bff" not in piece28_css
+
+
+def test_mobile_companion_piece28_briefing_fixture_contract(client):
+    """Piece 28: FIXTURE payloads in the exact shapes GET
+    /api/notifications/briefing may return (labelled as fixtures — NOT
+    real data) are well-formed, and the served JS consumes every field
+    of the contract. The backend endpoint is built by a parallel
+    worker; this test pins the frontend to the contract so the two
+    halves agree when they land."""
+    # Spelling A: build_daily_briefing output AS-IS plus date/empty,
+    # with a daily and a weekly recurring reminder.
+    briefing_fixture_a = {
+        "briefing_type": "On-Demand Daily Briefing",
+        "on_demand": True,
+        "generated_at": "2026-12-09 18:00 UTC",
+        "local_reminders": {
+            "source": "Your Jarvis account (reminders)",
+            "count": 2,
+            "items": [
+                {"id": "rem-1", "title": "Gym", "due_time": "Today at 7am",
+                 "priority_status": "Due Today", "notes": "",
+                 "recurrence": "daily", "recurrence_days": [],
+                 "recurrence_label": "Daily"},
+                {"id": "rem-2", "title": "Call home", "due_time": "Tomorrow at 6pm",
+                 "priority_status": "Upcoming", "notes": "Ask about tickets",
+                 "recurrence": "weekly", "recurrence_days": [0, 2, 4],
+                 "recurrence_label": "Mon · Wed · Fri"},
+            ],
+        },
+        "local_notes": {
+            "source": "Your Jarvis account (notes)",
+            "count": 1,
+            "items": [
+                {"filename": "ideas.md", "title": "App ideas",
+                 "tasks_preview": ["- [ ] Sketch the onboarding flow"]},
+            ],
+        },
+        "web_overview": None,
+        "attribution": "Attribution: Reminders and Notes come from your Jarvis account.",
+        "date": "2026-12-09",
+        "empty": False,
+    }
+    # Spelling B: plain-text wrap.
+    briefing_fixture_b = {
+        "text": "You have 2 reminders due today.",
+        "date": "2026-12-09",
+        "empty": False,
+    }
+    # Spelling C: empty briefing.
+    briefing_fixture_empty = {
+        "local_reminders": {"count": 0, "items": []},
+        "local_notes": {"count": 0, "items": []},
+        "date": "2026-12-09",
+        "empty": True,
+    }
+
+    for rem in briefing_fixture_a["local_reminders"]["items"]:
+        assert set(rem) == {"id", "title", "due_time", "priority_status",
+                            "notes", "recurrence", "recurrence_days",
+                            "recurrence_label"}
+        assert rem["title"] and rem["due_time"]
+    for note in briefing_fixture_a["local_notes"]["items"]:
+        assert set(note) == {"filename", "title", "tasks_preview"}
+        assert note["title"]
+    assert briefing_fixture_a["local_reminders"]["count"] == 2
+    assert briefing_fixture_a["local_notes"]["count"] == 1
+    assert briefing_fixture_a["date"] == "2026-12-09"
+    assert briefing_fixture_a["empty"] is False
+    assert briefing_fixture_b["text"] and briefing_fixture_b["empty"] is False
+    assert briefing_fixture_empty["empty"] is True
+    assert briefing_fixture_empty["local_reminders"]["items"] == []
+    assert briefing_fixture_empty["local_notes"]["items"] == []
+
+    # The served JS reads every contract field.
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+    for field in ("data.date", "data.empty", "b.local_reminders",
+                  "b.local_notes", "local_reminders.items",
+                  "local_notes.items", "r.recurrence_label",
+                  "r.priority_status", "r.due_time", "n.tasks_preview",
+                  "b.text"):
+        assert field in js
+    # The fixture ids/titles are not hardcoded anywhere in the frontend.
+    assert "rem-1" not in js
+    assert "Call home" not in js
+    assert "App ideas" not in js

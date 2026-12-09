@@ -1847,6 +1847,58 @@ textarea.settings-input {
   white-space: nowrap;
 }
 
+/* --- Piece 28: Today's briefing card (Library view) --- */
+.briefing-card {
+  margin-bottom: 12px;
+}
+.briefing-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.briefing-card-head h3 {
+  margin-bottom: 0;
+}
+.briefing-date {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+.briefing-card .key-status {
+  margin: 6px 0 0;
+}
+.briefing-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.briefing-content .library-item {
+  margin-bottom: 0;
+}
+.briefing-section-title {
+  margin: 4px 0 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.briefing-text {
+  margin: 0;
+  color: var(--text-primary);
+}
+.briefing-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.briefing-actions .btn-ghost:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 /* --- Connectors view --- */
 .connector-card {
   max-width: 640px;

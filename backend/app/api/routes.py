@@ -1287,6 +1287,56 @@ async def notifications_send_briefing(user: UserIdentity = Depends(require_user)
     return {"status": "sent", "date": today, "last_sent_date": today, **delivery}
 
 
+# --- Piece 28: Read-only today's-briefing endpoint (Companion card) ---
+
+@router.get("/notifications/briefing", tags=["Notifications"])
+async def notifications_get_briefing(user: UserIdentity = Depends(require_user)):
+    """Read today's briefing without sending a push or consuming the guard.
+
+    The Companion "Today's briefing" card reads this endpoint. It returns
+    the briefing built by the SAME ``build_daily_briefing`` the push
+    paths use — the signed-in user's real reminders/notes, nothing
+    invented — AS-IS, plus two top-level fields:
+
+    * ``date`` — today in Asia/Kolkata (YYYY-MM-DD), the same day basis
+      as the once-per-day send guard.
+    * ``empty`` — true when there is nothing to brief: no reminder items
+      and no notes. Same notion of "empty" as
+      ``format_briefing_push_body`` returning None.
+
+    Read-only by construction: this handler never calls
+    ``mark_briefing_sent``, never touches a push subscription and never
+    sends anything, so reading never consumes the once-per-day SEND
+    guard — a send afterwards is still allowed. If
+    ``build_daily_briefing`` ever returned a plain string instead of a
+    dict, it is wrapped as ``{"text": <string>, "date": ..., "empty":
+    ...}``. A briefing that cannot be generated answers 500.
+    """
+    result = await build_daily_briefing(user=user)
+    if not result.success:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=result.error or "Failed to generate the daily briefing.",
+        )
+    output = result.output
+    if isinstance(output, str):
+        briefing = {"text": output}
+        empty = not output.strip()
+    elif isinstance(output, dict):
+        briefing = dict(output)  # copy: never mutate the ToolResult output
+        reminders = output.get("local_reminders")
+        notes = output.get("local_notes")
+        rem_items = reminders.get("items") if isinstance(reminders, dict) else None
+        notes_count = notes.get("count") if isinstance(notes, dict) else None
+        empty = (not rem_items) and (not notes_count)
+    else:
+        briefing = {"text": str(output)}
+        empty = True
+    briefing["date"] = today_kolkata_date()
+    briefing["empty"] = bool(empty)
+    return briefing
+
+
 # --- Phase 4: Memory Endpoints ---
 
 @router.get("/memories", response_model=List[MemoryResponse], tags=["Memory"])

@@ -316,6 +316,25 @@
                 <p class="view-sub">Your notes, memories and reminders — the same data Jarvis uses when you chat.</p>
                 <button class="btn-ghost ask-about-btn" data-cmd="List my recent notes.">Ask Jarvis about this</button>
               </div>
+              <!-- Piece 28: Today's briefing card — reads the same real
+                   briefing the 07:00 push sends (GET
+                   /api/notifications/briefing) and can read it aloud.
+                   Read-only: it never sends a briefing. -->
+              <div id="briefing-card" class="card briefing-card">
+                <div class="briefing-card-head">
+                  <h3>Today's briefing</h3>
+                  <span id="briefing-date" class="briefing-date"></span>
+                </div>
+                <p id="briefing-status" class="key-status" role="status">Loading today's briefing…</p>
+                <div id="briefing-content" class="briefing-content"></div>
+                <div class="briefing-actions">
+                  <button id="briefing-listen-btn" class="btn-ghost" type="button">Listen</button>
+                  <button id="briefing-pause-btn" class="btn-ghost" type="button" style="display: none;">Pause</button>
+                  <button id="briefing-resume-btn" class="btn-ghost" type="button" style="display: none;">Resume</button>
+                  <button id="briefing-stop-btn" class="btn-ghost" type="button" style="display: none;">Stop</button>
+                  <button id="briefing-refresh-btn" class="btn-ghost" type="button">Refresh</button>
+                </div>
+              </div>
               <div class="tabs" role="tablist" aria-label="Library sections">
                 <button class="tab active" data-tab="notes" id="library-tab-notes" role="tab" aria-selected="true">Notes</button>
                 <button class="tab" data-tab="memories" id="library-tab-memories" role="tab" aria-selected="false">Memories</button>

@@ -672,6 +672,115 @@ def test_send_briefing_empty_briefing_sends_nothing(client, cloud, vapid, monkey
     assert pn.last_briefing_sent_date(USER_A) is None  # day not marked
 
 
+# --- Piece 28: read-only GET /api/notifications/briefing ---
+
+def _create_note_for(user: UserIdentity, title: str, content: str):
+    from app.tools.notes_tools import create_note
+    res = create_note(title=title, content=content, user=user)
+    assert res.success, res.error
+    return res.output
+
+
+def test_get_briefing_returns_real_briefing(client, cloud):
+    _create_reminder(client, USER_A, "Call Amma", "today at 6:00 PM")
+    _create_note_for(USER_A, "Weekly Sprint",
+                     "# Tasks\n- [ ] Review PRs\n- [ ] Update docs")
+    res = client.get("/api/notifications/briefing", headers=_auth_headers(USER_A))
+    assert res.status_code == 200, res.text
+    data = res.json()
+    # build_daily_briefing's output is returned AS-IS, plus date + empty.
+    assert data["briefing_type"] == "On-Demand Daily Briefing"
+    assert data["on_demand"] is True
+    assert "generated_at" in data
+    assert "attribution" in data
+    assert data["date"] == pn.today_kolkata_date()
+    assert data["empty"] is False
+    reminders = data["local_reminders"]
+    assert reminders["count"] == 1
+    assert any("Call Amma" in item["title"] for item in reminders["items"])
+    notes = data["local_notes"]
+    assert notes["count"] == 1
+    assert any("Weekly Sprint" in item["title"] for item in notes["items"])
+    assert data["web_overview"] is None
+
+
+def test_get_briefing_does_not_consume_send_guard(client, cloud, vapid, monkeypatch):
+    _subscribe(client, USER_A)
+    _enable_briefing(client, USER_A)
+    _create_reminder(client, USER_A, "Call Amma", "today at 6:00 PM")
+    calls = []
+    monkeypatch.setattr(pn, "send_push", lambda s, p: calls.append(p) or True)
+    # Reading twice leaves the guard untouched and sends nothing.
+    for _ in range(2):
+        res = client.get("/api/notifications/briefing", headers=_auth_headers(USER_A))
+        assert res.status_code == 200, res.text
+        assert res.json()["empty"] is False
+    assert calls == []
+    assert pn.last_briefing_sent_date(USER_A) is None
+    # A send afterwards is still allowed — the read did not consume the
+    # once-per-day guard — and the send then marks the day as usual.
+    res = client.post("/api/notifications/send-briefing", headers=_auth_headers(USER_A))
+    assert res.status_code == 200, res.text
+    assert res.json()["status"] == "sent"
+    assert len(calls) == 1
+    assert pn.last_briefing_sent_date(USER_A) == pn.today_kolkata_date()
+    res2 = client.post("/api/notifications/send-briefing", headers=_auth_headers(USER_A))
+    assert res2.json()["status"] == "already_sent"
+    assert len(calls) == 1
+
+
+def test_get_briefing_empty_when_nothing_to_brief(client, cloud):
+    res = client.get("/api/notifications/briefing", headers=_auth_headers(USER_A))
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["empty"] is True
+    assert data["date"] == pn.today_kolkata_date()
+    # Honest empty state: no invented items.
+    assert data["local_reminders"]["count"] == 0
+    assert data["local_reminders"]["items"] == []
+    assert data["local_notes"]["count"] == 0
+    assert data["local_notes"]["items"] == []
+
+
+def test_get_briefing_requires_auth(client, cloud):
+    assert client.get("/api/notifications/briefing").status_code == 401
+
+
+def test_get_briefing_per_user_isolation(client, cloud):
+    _create_reminder(client, USER_B, "B secret task", "today at 6:00 PM")
+    _create_note_for(USER_B, "B private note", "do not show this to anyone else")
+    # USER_A sees an honest empty briefing — none of B's items leak.
+    res_a = client.get("/api/notifications/briefing", headers=_auth_headers(USER_A))
+    assert res_a.status_code == 200, res_a.text
+    data_a = res_a.json()
+    assert data_a["empty"] is True
+    assert data_a["local_reminders"]["items"] == []
+    assert data_a["local_notes"]["items"] == []
+    assert "B secret task" not in res_a.text
+    assert "B private note" not in res_a.text
+    # USER_B sees exactly their own items.
+    res_b = client.get("/api/notifications/briefing", headers=_auth_headers(USER_B))
+    assert res_b.status_code == 200, res_b.text
+    data_b = res_b.json()
+    assert data_b["empty"] is False
+    assert any("B secret task" in item["title"]
+               for item in data_b["local_reminders"]["items"])
+    assert any("B private note" in item["title"]
+               for item in data_b["local_notes"]["items"])
+
+
+def test_get_briefing_generation_failure_is_500(client, cloud, monkeypatch):
+    import app.api.routes as routes
+    from app.tools.base import ToolResult
+
+    async def failing_briefing(**kwargs):
+        return ToolResult(success=False, error="briefing boom")
+
+    monkeypatch.setattr(routes, "build_daily_briefing", failing_briefing)
+    res = client.get("/api/notifications/briefing", headers=_auth_headers(USER_A))
+    assert res.status_code == 500
+
+
 def test_send_briefing_generation_failure_sends_nothing(client, cloud, vapid, monkeypatch):
     import app.api.routes as routes
     from app.tools.base import ToolResult
