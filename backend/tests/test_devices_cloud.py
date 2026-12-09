@@ -985,3 +985,154 @@ def test_device_send_bridge_to_tablet_companion(client, cloud):
         "arguments": {"app_name": "notepad"}})
     assert res.status_code == 400
     assert "show_notification" in res.text
+
+
+# --- Piece 12: device controls (volume, brightness, Wi-Fi status) ---
+# Server side only: allowlist + arg validation + enqueue path. The bridge
+# executes the commands and produces the result JSON; the server only
+# validates args and relays. Volume/brightness setters are NOT
+# confirmation-gated (user-initiated, instantly reversible, own approved
+# device); reads are never gated; there is no Wi-Fi toggle.
+
+PIECE12_COMMANDS = {
+    "get_volume", "set_volume", "mute_volume", "unmute_volume",
+    "get_brightness", "set_brightness", "get_wifi_status",
+}
+
+
+def test_piece12_allowlist_contains_new_types():
+    from app.core.devices import (
+        DEVICE_COMMAND_ALLOWLIST, PHONE_COMMAND_ALLOWLIST,
+        REQUIRES_CONFIRMATION,
+    )
+
+    assert PIECE12_COMMANDS <= set(DEVICE_COMMAND_ALLOWLIST)
+    # Laptop-only: never offered to a Companion target.
+    assert PIECE12_COMMANDS.isdisjoint(set(PHONE_COMMAND_ALLOWLIST))
+    # Not confirmation-gated: user-initiated and instantly reversible.
+    assert PIECE12_COMMANDS.isdisjoint(set(REQUIRES_CONFIRMATION))
+
+
+def _validate(name, args):
+    """Small helper so the Piece 12 tests read like the registry calls."""
+    from app.tools.registry import tool_registry
+
+    return tool_registry._validate_args(name, args)
+
+
+def test_piece12_level_validation():
+    from app.core.devices import validate_device_command_args
+
+    for cmd in ("set_volume", "set_brightness"):
+        assert _validate(cmd, {"level": 0}) == {"level": 0}
+        assert _validate(cmd, {"level": 100}) == {"level": 100}
+        # Numeric string (Companion form values) is coerced to int.
+        assert _validate(cmd, {"level": "50"}) == {"level": 50}
+        for bad in (-1, 101, "loud", 50.5, True):
+            with pytest.raises(ValueError):
+                _validate(cmd, {"level": bad})
+        with pytest.raises(ValueError):
+            _validate(cmd, {})
+    # The device-command path validates the same way.
+    assert validate_device_command_args("set_volume", {"level": "42"}) == {"level": 42}
+    with pytest.raises(ValueError):
+        validate_device_command_args("set_brightness", {"level": 150})
+
+
+def test_piece12_read_commands_take_no_args():
+    for cmd in ("get_volume", "get_brightness", "get_wifi_status",
+                "mute_volume", "unmute_volume"):
+        assert _validate(cmd, {}) == {}
+        assert _validate(cmd, {"bogus": 1}) == {}
+
+
+def test_piece12_enqueue_set_volume_queued_not_gated(client, cloud):
+    did, _ = _approved_device(client, USER_A)
+    res = _enqueue(client, USER_A, did, "set_volume", {"level": 50})
+    assert res.status_code == 201, res.text
+    assert res.json()["status"] == "queued"
+    assert res.json()["requires_confirmation"] is False
+    assert res.json()["arguments"] == {"level": 50}
+    res = _enqueue(client, USER_A, did, "get_wifi_status")
+    assert res.status_code == 201, res.text
+    assert res.json()["status"] == "queued"
+    assert res.json()["requires_confirmation"] is False
+    # The other setters/mutes queue the same way, ungated.
+    for cmd, args in (("mute_volume", {}), ("unmute_volume", {}),
+                      ("set_brightness", {"level": 80}),
+                      ("get_volume", {}), ("get_brightness", {})):
+        res = _enqueue(client, USER_A, did, cmd, args)
+        assert res.status_code == 201, res.text
+        assert res.json()["status"] == "queued"
+        assert res.json()["requires_confirmation"] is False
+
+
+def test_piece12_enqueue_bad_level_400(client, cloud):
+    did, _ = _approved_device(client, USER_A)
+    res = _enqueue(client, USER_A, did, "set_volume", {"level": 150})
+    assert res.status_code == 400
+    assert "level" in res.text.lower()
+    res = _enqueue(client, USER_A, did, "set_brightness", {"level": "loud"})
+    assert res.status_code == 400
+    res = _enqueue(client, USER_A, did, "set_volume", {})
+    assert res.status_code == 400
+
+
+def test_piece12_companion_target_rejects_laptop_only_types(client, cloud):
+    did, _ = _approved_companion(client, USER_A)
+    for cmd, args in (("set_volume", {"level": 50}), ("get_volume", {}),
+                      ("mute_volume", {}), ("set_brightness", {"level": 50}),
+                      ("get_brightness", {}), ("get_wifi_status", {})):
+        res = _enqueue(client, USER_A, did, cmd, args)
+        assert res.status_code == 400, (cmd, res.text)
+    # A tablet Companion is rejected the same way (kind "companion").
+    tab_id, _ = _approved_companion(client, USER_A, name="My Tablet",
+                                    device_type="tablet")
+    assert _enqueue(client, USER_A, tab_id, "set_volume",
+                    {"level": 50}).status_code == 400
+    assert _enqueue(client, USER_A, tab_id, "get_wifi_status").status_code == 400
+
+
+def test_piece12_server_bridge_allowlist_identity():
+    """The server allowlist and the bridge's ALLOWED_COMMANDS must be
+    exactly equal, parsed from source with ast (the bridge is a
+    standalone script outside the package, so it is never imported).
+    A drift here means a command the server enqueues but the bridge
+    refuses — or vice versa."""
+    import ast
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[2]
+
+    def _frozenset_from(path: Path, name: str) -> set:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            target = None
+            value = None
+            if isinstance(node, ast.Assign):
+                value = node.value
+                targets = node.targets
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                value = node.value
+                targets = [node.target]
+            else:
+                continue
+            for target in targets:
+                if isinstance(target, ast.Name) and target.id == name:
+                    if isinstance(value, ast.Call) and value.args:
+                        value = value.args[0]
+                    if isinstance(value, (ast.Set, ast.List, ast.Tuple)):
+                        return {
+                            elt.value for elt in value.elts
+                            if isinstance(elt, ast.Constant)
+                        }
+        raise AssertionError(f"{name} not found as a literal in {path}")
+
+    server = _frozenset_from(repo_root / "backend" / "app" / "core" / "devices.py",
+                             "DEVICE_COMMAND_ALLOWLIST")
+    bridge = _frozenset_from(repo_root / "bridge" / "jarvis_bridge.py",
+                             "ALLOWED_COMMANDS")
+    assert server == bridge, (
+        f"server↔bridge allowlist drift: server-only={sorted(server - bridge)}, "
+        f"bridge-only={sorted(bridge - server)}"
+    )

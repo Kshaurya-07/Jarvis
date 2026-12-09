@@ -7,10 +7,18 @@ from the Companion (phone), executes them locally, and reports results.
 STDLIB ONLY (urllib, json, argparse, ...). No third-party packages.
 
 Security properties (mirror the server):
-* Executes ONLY the Phase 1 allowlist, via a fixed dict of handlers.
-  No shell, no eval/exec, no free-form strings from the server.
+* Executes ONLY the allowlist (Phase 1 commands plus the Piece 12
+  device controls: volume, brightness, Wi-Fi status), via a fixed dict
+  of handlers. No shell, no eval/exec, no free-form strings from the
+  server.
 * ``open_application`` launches only the 16 allowlisted apps, with
   ``subprocess.Popen(..., shell=False)`` and no arguments.
+* Device-control commands use fixed binaries with fixed argv only
+  (``subprocess.Popen(..., shell=False)``); the only interpolated
+  value is a bridge-validated integer level (0-100), passed as a
+  separate argv element wherever possible. Wi-Fi is read-only: there
+  is no toggle, because turning Wi-Fi off could drop the bridge's own
+  connection to Jarvis.
 * File paths are sandboxed to the workspace dir (``--workspace``,
   default ``~/JarvisBridge``): ``list_files`` / ``read_text_file``
   refuse anything outside it.
@@ -19,9 +27,10 @@ Security properties (mirror the server):
   the bridge reports a clear "not available" failure — never a fake
   result.
 
-Live status (bridge-1.1): while polling, the bridge also reports a
+Live status (bridge-1.2): while polling, the bridge also reports a
 live snapshot of the machine — platform, battery, memory, storage,
-top processes by memory and workspace file count — to
+top processes by memory, workspace file count, volume, brightness
+and Wi-Fi status — to
 POST /api/devices/{device_id}/status, once at start and then every
 12th poll cycle (~60s at the 5s interval). A failed status POST never
 breaks the poll loop. ``--status`` sends one snapshot and exits.
@@ -44,6 +53,7 @@ time, by the SERVER response — this script never prints it.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import datetime
 import json
 import os
@@ -61,7 +71,7 @@ DEFAULT_BASE_URL = "https://jarvis-kumar-shaurya.vercel.app"
 CONFIG_PATH = Path.home() / ".jarvis_bridge.json"
 POLL_INTERVAL_MIN_SECONDS = 5
 MAX_OUTPUT_CHARS = 4000
-BRIDGE_VERSION = "bridge-1.1"
+BRIDGE_VERSION = "bridge-1.2"
 # Live status is sent once at poll start, then every 12th cycle
 # (~60s at the default 5s interval).
 LIVE_STATUS_INTERVAL_CYCLES = 12
@@ -81,6 +91,14 @@ ALLOWED_COMMANDS = frozenset({
     "create_note",
     "open_application",
     "capture_screenshot",
+    # Piece 12 — device controls (volume, brightness, Wi-Fi status).
+    "get_volume",
+    "set_volume",
+    "mute_volume",
+    "unmute_volume",
+    "get_brightness",
+    "set_brightness",
+    "get_wifi_status",
 })
 
 # open_application allowlist (same KEYS as the server's ALLOWED_APPLICATIONS).
@@ -316,6 +334,512 @@ def do_send(base_url: str, device_id: str, secret: str, target: str,
 
 
 # ---------------------------------------------------------------------------
+# Device controls — Piece 12 (volume, brightness, Wi-Fi status)
+# ---------------------------------------------------------------------------
+# Every helper returns (payload_dict | None, error_str | None) and NEVER
+# raises: a read/set that cannot be performed is a plain "not available"
+# failure, never a fake value. OS branching happens at CALL time
+# (sys.platform / os.name inside the helpers, never at import time) so
+# tests can simulate each OS. All subprocess calls use a FIXED binary
+# with FIXED argv and shell=False; the only interpolated value is a
+# bridge-validated integer level (0-100), passed as a separate argv
+# element wherever possible (the osascript and PowerShell cases embed
+# it in a fixed script string — it is still only ever that int).
+#
+# Live-status reads use a shorter timeout so a hung helper can never
+# slow the poll loop; a slow/failed read becomes null there.
+
+_LIVE_STATUS_CMD_TIMEOUT = 5
+
+# Windows wave-out mute remembers the level that was playing so unmute
+# can restore it (waveOut has no mute concept of its own). None means
+# "never muted by this bridge process" — unmute then restores 50.
+_remembered_volume_level: int | None = None
+
+
+def _validate_level(arguments: dict) -> tuple[int | None, str | None]:
+    """Validate a set_* level argument: an int in 0-100, or an error."""
+    raw = arguments.get("level")
+    if raw is None or isinstance(raw, bool):
+        return None, "Argument 'level' (an integer 0-100) is required."
+    if isinstance(raw, float) and raw != int(raw):
+        return None, "Argument 'level' must be an integer 0-100."
+    try:
+        level = int(raw)
+    except (TypeError, ValueError):
+        return None, "Argument 'level' must be an integer 0-100."
+    if level < 0 or level > 100:
+        return None, "Argument 'level' must be between 0 and 100."
+    return level, None
+
+
+def _result_from(payload: dict | None, error: str | None) -> dict:
+    """Turn a (payload, error) helper result into an execute_command result."""
+    if error is not None or payload is None:
+        return {"status": "failed", "error": error or "Not available."}
+    return {"status": "succeeded", "output": json.dumps(payload)}
+
+
+def _run_fixed(argv: list, timeout: int = 10) -> tuple[str | None, str | None]:
+    """Run a fixed command (fixed binary + fixed argv, shell=False).
+
+    Returns (stdout, None) on exit code 0, (None, error) otherwise.
+    Never raises."""
+    try:
+        proc = subprocess.Popen(argv, shell=False, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        out, _err = proc.communicate(timeout=timeout)
+        if proc.returncode != 0:
+            return None, f"command exited with code {proc.returncode}: {' '.join(argv)}"
+        return out or "", None
+    except FileNotFoundError:
+        return None, f"command not found: {argv[0]}"
+    except Exception as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+# --- Volume ---------------------------------------------------------------
+
+def _win_volume_get(timeout: int = 10) -> tuple[dict | None, str | None]:
+    """Windows volume via the legacy wave-out API (winmm).
+
+    Honest limitation: this is the legacy wave-out master volume, not
+    the per-app Core Audio endpoint volume. Mute is tracked by this
+    bridge process (see _remembered_volume_level): muted is True only
+    while a mute issued here has not been undone by a set/unmute.
+    """
+    try:
+        winmm = ctypes.windll.winmm
+        vol = ctypes.c_uint32(0)
+        if winmm.waveOutGetVolume(0, ctypes.byref(vol)) != 0:
+            return None, "Volume not available: waveOutGetVolume failed."
+        pct = round((vol.value & 0xFFFF) / 0xFFFF * 100)
+        return {"volume_percent": max(0, min(100, pct)),
+                "muted": _remembered_volume_level is not None}, None
+    except Exception as exc:
+        return None, f"Volume not available: {type(exc).__name__}: {exc}"
+
+
+def _win_volume_set(level: int, timeout: int = 10) -> tuple[dict | None, str | None]:
+    global _remembered_volume_level
+    try:
+        winmm = ctypes.windll.winmm
+        step = level * 0xFFFF // 100
+        combined = step | (step << 16)  # left + right channels together
+        if winmm.waveOutSetVolume(0, combined) != 0:
+            return None, "Volume not available: waveOutSetVolume failed."
+    except Exception as exc:
+        return None, f"Volume not available: {type(exc).__name__}: {exc}"
+    _remembered_volume_level = None
+    return {"volume_percent": level, "muted": False}, None
+
+
+def _mac_volume_get(timeout: int = 10) -> tuple[dict | None, str | None]:
+    out, err = _run_fixed(
+        ["osascript", "-e", "output volume of (get volume settings)"], timeout)
+    if out is None:
+        return None, f"Volume not available: osascript failed ({err})."
+    try:
+        pct = int(out.strip())
+    except ValueError:
+        return None, "Volume not available: could not parse osascript output."
+    mute_out, err = _run_fixed(
+        ["osascript", "-e", "output muted of (get volume settings)"], timeout)
+    muted = bool(mute_out is not None and mute_out.strip().lower() == "true")
+    return {"volume_percent": max(0, min(100, pct)), "muted": muted}, None
+
+
+def _mac_volume_set(level: int, timeout: int = 10) -> tuple[dict | None, str | None]:
+    # Level is a validated int; it is embedded in the fixed AppleScript
+    # string because osascript takes the script as one argv element.
+    _out, err = _run_fixed(
+        ["osascript", "-e", f"set volume output volume {level}"], timeout)
+    if err is not None:
+        return None, f"Volume not available: osascript failed ({err})."
+    _out, err = _run_fixed(
+        ["osascript", "-e", "set volume without output muted"], timeout)
+    if err is not None:
+        return None, f"Volume not available: osascript failed ({err})."
+    return _mac_volume_get(timeout)
+
+
+def _mac_volume_mute(mute: bool, timeout: int = 10) -> tuple[dict | None, str | None]:
+    script = ("set volume with output muted" if mute
+              else "set volume without output muted")
+    _out, err = _run_fixed(["osascript", "-e", script], timeout)
+    if err is not None:
+        return None, f"Volume not available: osascript failed ({err})."
+    return _mac_volume_get(timeout)
+
+
+def _linux_volume_get(timeout: int = 10) -> tuple[dict | None, str | None]:
+    out, _err = _run_fixed(
+        ["pactl", "get-sink-volume", "@DEFAULT_SINK@"], timeout)
+    if out is not None:
+        m = re.search(r"(\d+)%", out)
+        if m:
+            mute_out, _ = _run_fixed(
+                ["pactl", "get-sink-mute", "@DEFAULT_SINK@"], timeout)
+            muted = bool(mute_out is not None
+                         and "yes" in mute_out.lower())
+            return {"volume_percent": max(0, min(100, int(m.group(1)))),
+                    "muted": muted}, None
+    out, _err = _run_fixed(["amixer", "get", "Master"], timeout)
+    if out is not None:
+        m = re.search(r"\[(\d+)%\]", out)
+        if m:
+            return {"volume_percent": max(0, min(100, int(m.group(1)))),
+                    "muted": "[off]" in out}, None
+    return None, ("Volume not available: neither pactl nor amixer is "
+                  "available on this Linux system.")
+
+
+def _linux_volume_set(level: int, timeout: int = 10) -> tuple[dict | None, str | None]:
+    _out, err = _run_fixed(
+        ["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{level}%"], timeout)
+    if err is None:
+        _out, err = _run_fixed(
+            ["pactl", "set-sink-mute", "@DEFAULT_SINK@", "0"], timeout)
+    if err is not None:
+        _out, err = _run_fixed(
+            ["amixer", "set", "Master", f"{level}%"], timeout)
+        if err is None:
+            _out, err = _run_fixed(["amixer", "set", "Master", "unmute"], timeout)
+    if err is not None:
+        return None, ("Volume not available: neither pactl nor amixer "
+                      f"could set the volume ({err}).")
+    payload, _err = _linux_volume_get(timeout)
+    if payload is None:
+        return {"volume_percent": level, "muted": False}, None
+    return payload, None
+
+
+def _linux_volume_mute(mute: bool, timeout: int = 10) -> tuple[dict | None, str | None]:
+    _out, err = _run_fixed(
+        ["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1" if mute else "0"], timeout)
+    if err is not None:
+        _out, err = _run_fixed(
+            ["amixer", "set", "Master", "mute" if mute else "unmute"], timeout)
+    if err is not None:
+        return None, ("Volume not available: neither pactl nor amixer "
+                      f"could {'mute' if mute else 'unmute'} the volume ({err}).")
+    return _linux_volume_get(timeout)
+
+
+def _get_volume(timeout: int = 10) -> tuple[dict | None, str | None]:
+    if os.name == "nt":
+        return _win_volume_get(timeout)
+    if sys.platform == "darwin":
+        return _mac_volume_get(timeout)
+    return _linux_volume_get(timeout)
+
+
+def _set_volume(level: int, timeout: int = 10) -> tuple[dict | None, str | None]:
+    if os.name == "nt":
+        return _win_volume_set(level, timeout)
+    if sys.platform == "darwin":
+        return _mac_volume_set(level, timeout)
+    return _linux_volume_set(level, timeout)
+
+
+def _mute_volume(timeout: int = 10) -> tuple[dict | None, str | None]:
+    global _remembered_volume_level
+    if os.name == "nt":
+        current, _err = _win_volume_get(timeout)
+        _remembered_volume_level = (
+            current["volume_percent"] if current else None)
+        try:
+            winmm = ctypes.windll.winmm
+            if winmm.waveOutSetVolume(0, 0) != 0:
+                _remembered_volume_level = None
+                return None, "Volume not available: waveOutSetVolume failed."
+        except Exception as exc:
+            _remembered_volume_level = None
+            return None, f"Volume not available: {type(exc).__name__}: {exc}"
+        return {"volume_percent": 0, "muted": True}, None
+    if sys.platform == "darwin":
+        return _mac_volume_mute(True, timeout)
+    return _linux_volume_mute(True, timeout)
+
+
+def _unmute_volume(timeout: int = 10) -> tuple[dict | None, str | None]:
+    global _remembered_volume_level
+    if os.name == "nt":
+        restore = (_remembered_volume_level
+                   if _remembered_volume_level is not None else 50)
+        payload, err = _win_volume_set(restore, timeout)
+        if err is not None:
+            return None, err
+        _remembered_volume_level = None
+        return payload, None
+    if sys.platform == "darwin":
+        return _mac_volume_mute(False, timeout)
+    return _linux_volume_mute(False, timeout)
+
+
+# --- Brightness -----------------------------------------------------------
+
+def _win_brightness_get(timeout: int = 10) -> tuple[dict | None, str | None]:
+    script = ("(Get-WmiObject -Namespace root/wmi "
+              "-Class WmiMonitorBrightness).CurrentBrightness")
+    out, err = _run_fixed(
+        ["powershell", "-NoProfile", "-Command", script], timeout)
+    if out is None:
+        return None, f"Brightness not available: WMI query failed ({err})."
+    try:
+        pct = int(out.strip())
+    except ValueError:
+        return None, ("Brightness not available: could not parse the WMI "
+                      "brightness value (is this a laptop with a built-in display?).")
+    return {"brightness_percent": max(0, min(100, pct))}, None
+
+
+def _win_brightness_set(level: int, timeout: int = 10) -> tuple[dict | None, str | None]:
+    # Level is a validated int embedded in the fixed WMI script template.
+    script = ("(Get-WmiObject -Namespace root/wmi "
+              "-Class WmiMonitorBrightnessMethods).WmiSetBrightness(1, "
+              f"{level})")
+    out, err = _run_fixed(
+        ["powershell", "-NoProfile", "-Command", script], timeout)
+    if out is None:
+        return None, f"Brightness not available: WMI set failed ({err})."
+    return _win_brightness_get(timeout)
+
+
+def _backlight_dirs(backlight_root: str) -> list:
+    """Backlight device dirs under `backlight_root` that have both a
+    `brightness` and a `max_brightness` file. Empty list when none."""
+    try:
+        names = sorted(os.listdir(backlight_root))
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        base = os.path.join(backlight_root, name)
+        if (os.path.isfile(os.path.join(base, "brightness"))
+                and os.path.isfile(os.path.join(base, "max_brightness"))):
+            found.append(base)
+    return found
+
+
+def _linux_brightness_get(backlight_root: str = "/sys/class/backlight",
+                          timeout: int = 10) -> tuple[dict | None, str | None]:
+    for base in _backlight_dirs(backlight_root):
+        try:
+            cur = int(Path(os.path.join(base, "brightness")).read_text(
+                encoding="utf-8").strip())
+            mx = int(Path(os.path.join(base, "max_brightness")).read_text(
+                encoding="utf-8").strip())
+        except (OSError, ValueError):
+            continue
+        if mx <= 0:
+            continue
+        return {"brightness_percent": max(0, min(100, round(cur / mx * 100)))}, None
+    return None, ("Brightness not available: no readable backlight device "
+                  "found under /sys/class/backlight.")
+
+
+def _linux_brightness_set(level: int,
+                          backlight_root: str = "/sys/class/backlight",
+                          timeout: int = 10) -> tuple[dict | None, str | None]:
+    dirs = _backlight_dirs(backlight_root)
+    if not dirs:
+        return None, ("Brightness not available: no backlight device found "
+                      "under /sys/class/backlight.")
+    for base in dirs:
+        try:
+            mx = int(Path(os.path.join(base, "max_brightness")).read_text(
+                encoding="utf-8").strip())
+            if mx <= 0:
+                continue
+            value = int(round(level * mx / 100))
+            Path(os.path.join(base, "brightness")).write_text(
+                str(value), encoding="utf-8")
+            return {"brightness_percent": level}, None
+        except PermissionError:
+            return None, ("Brightness not available: cannot write to "
+                          f"{base}/brightness (permission denied — writing "
+                          "brightness usually needs root; try running the "
+                          "bridge with sudo).")
+        except (OSError, ValueError):
+            continue
+    return None, ("Brightness not available: no writable backlight device "
+                  "found under /sys/class/backlight.")
+
+
+def _get_brightness(timeout: int = 10,
+                    backlight_root: str = "/sys/class/backlight"
+                    ) -> tuple[dict | None, str | None]:
+    if os.name == "nt":
+        return _win_brightness_get(timeout)
+    if sys.platform == "darwin":
+        return None, ("Brightness not available on macOS: no built-in "
+                      "brightness control.")
+    return _linux_brightness_get(backlight_root, timeout)
+
+
+def _set_brightness(level: int, timeout: int = 10,
+                    backlight_root: str = "/sys/class/backlight"
+                    ) -> tuple[dict | None, str | None]:
+    if os.name == "nt":
+        return _win_brightness_set(level, timeout)
+    if sys.platform == "darwin":
+        return None, ("Brightness not available on macOS: no built-in "
+                      "brightness control.")
+    return _linux_brightness_set(level, backlight_root, timeout)
+
+
+# --- Wi-Fi (READ-ONLY — deliberately no toggle) ---------------------------
+# There is no set_wifi / toggle: turning Wi-Fi off could drop the
+# bridge's own connection to Jarvis, leaving the laptop unreachable
+# until someone turns it back on by hand. Status only.
+
+def _win_wifi_status(timeout: int = 10) -> tuple[dict | None, str | None]:
+    out, err = _run_fixed(["netsh", "wlan", "show", "interfaces"], timeout)
+    if out is None:
+        return None, f"Wi-Fi status not available: netsh failed ({err})."
+
+    def _field(name: str) -> str | None:
+        # netsh indents its "Name : value" lines with spaces.
+        m = re.search(rf"^\s*{name}\s*:\s*(.+)$", out, re.MULTILINE)
+        return m.group(1).strip() if m else None
+
+    state = _field("State")
+    connected = bool(state and state.lower() == "connected")
+    if not connected:
+        return {"connected": False, "ssid": None, "signal_percent": None}, None
+    signal = None
+    raw_signal = _field("Signal")
+    if raw_signal:
+        m = re.search(r"(\d+)", raw_signal)
+        if m:
+            signal = max(0, min(100, int(m.group(1))))
+    return {"connected": True, "ssid": _field("SSID"),
+            "signal_percent": signal}, None
+
+
+def _mac_wifi_status(timeout: int = 10) -> tuple[dict | None, str | None]:
+    airport = ("/System/Library/PrivateFrameworks/Apple80211.framework"
+               "/Versions/Current/Resources/airport")
+    out, _err = _run_fixed([airport, "-I"], timeout)
+    if out is None:
+        # Fallback: networksetup knows the SSID but not the signal.
+        out2, err2 = _run_fixed(
+            ["networksetup", "-getairportnetwork", "en0"], timeout)
+        if out2 is None:
+            return None, ("Wi-Fi status not available: airport and "
+                          f"networksetup are both unavailable ({err2}).")
+        m = re.search(r"Current Wi-Fi Network:\s*(.+)", out2)
+        if m:
+            return {"connected": True, "ssid": m.group(1).strip(),
+                    "signal_percent": None}, None
+        return {"connected": False, "ssid": None, "signal_percent": None}, None
+
+    def _field(name: str) -> str | None:
+        m = re.search(rf"^\s*{name}:\s*(.+)$", out, re.MULTILINE)
+        return m.group(1).strip() if m else None
+
+    ssid = _field("agrCtlSSID")
+    state = _field("state")
+    connected = bool(ssid and state and state.lower() == "running")
+    signal = None
+    raw_rssi = _field("agrCtlRSSI")
+    if raw_rssi:
+        try:
+            # Standard dBm -> percent approximation: 2 * (rssi + 100).
+            signal = max(0, min(100, 2 * (int(raw_rssi) + 100)))
+        except ValueError:
+            signal = None
+    if not connected:
+        return {"connected": False, "ssid": None, "signal_percent": None}, None
+    return {"connected": True, "ssid": ssid, "signal_percent": signal}, None
+
+
+def _linux_wifi_status(proc_wireless: str = "/proc/net/wireless",
+                       timeout: int = 10) -> tuple[dict | None, str | None]:
+    out, _err = _run_fixed(
+        ["nmcli", "-t", "-f", "ACTIVE,SSID,SIGNAL", "dev", "wifi"], timeout)
+    if out is not None:
+        for line in out.splitlines():
+            parts = line.split(":", 2)
+            if len(parts) == 3 and parts[0].strip().lower() == "yes":
+                try:
+                    signal = int(parts[2].strip())
+                except ValueError:
+                    signal = None
+                if signal is not None:
+                    signal = max(0, min(100, signal))
+                return {"connected": True,
+                        "ssid": parts[1].strip() or None,
+                        "signal_percent": signal}, None
+        return {"connected": False, "ssid": None, "signal_percent": None}, None
+    # nmcli missing: /proc/net/wireless for signal + iwgetid for SSID.
+    try:
+        text = Path(proc_wireless).read_text(encoding="utf-8")
+    except OSError:
+        return None, ("Wi-Fi status not available: neither nmcli nor "
+                      "/proc/net/wireless is available on this Linux system.")
+    signal = None
+    for line in text.splitlines():
+        if ":" not in line or line.strip().startswith(("Inter-", " face")):
+            continue
+        fields = line.split(":", 1)[1].split()
+        if len(fields) >= 2:
+            try:
+                # Link quality is out of 70: scale to percent.
+                signal = max(0, min(100, round(float(fields[1]) / 70 * 100)))
+            except ValueError:
+                signal = None
+            break
+    ssid = None
+    ssid_out, _ = _run_fixed(["iwgetid", "-r"], timeout)
+    if ssid_out:
+        ssid = ssid_out.strip() or None
+    if signal is None and ssid is None:
+        return {"connected": False, "ssid": None, "signal_percent": None}, None
+    # Without iwgetid the SSID is unknown; a link quality above zero
+    # still means the interface is associated with a network.
+    connected = ssid is not None or (signal is not None and signal > 0)
+    return {"connected": connected, "ssid": ssid,
+            "signal_percent": signal}, None
+
+
+def _get_wifi_status(timeout: int = 10,
+                     proc_wireless: str = "/proc/net/wireless"
+                     ) -> tuple[dict | None, str | None]:
+    if os.name == "nt":
+        return _win_wifi_status(timeout)
+    if sys.platform == "darwin":
+        return _mac_wifi_status(timeout)
+    return _linux_wifi_status(proc_wireless, timeout)
+
+
+# Safe read wrappers for live status: never raise, None on any failure.
+def _safe_get_volume() -> dict | None:
+    try:
+        payload, _err = _get_volume(timeout=_LIVE_STATUS_CMD_TIMEOUT)
+        return payload
+    except Exception:
+        return None
+
+
+def _safe_get_brightness() -> dict | None:
+    try:
+        payload, _err = _get_brightness(timeout=_LIVE_STATUS_CMD_TIMEOUT)
+        return payload
+    except Exception:
+        return None
+
+
+def _safe_get_wifi() -> dict | None:
+    try:
+        payload, _err = _get_wifi_status(timeout=_LIVE_STATUS_CMD_TIMEOUT)
+        return payload
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------------------
 # Live status — aggregates only, never raises
 # ---------------------------------------------------------------------------
 
@@ -340,6 +864,10 @@ def collect_live_status(workspace: Path) -> dict:
         "storage_free_bytes": None,
         "processes": [],
         "workspace_files": None,
+        "volume_percent": None,
+        "volume_muted": None,
+        "brightness_percent": None,
+        "wifi": None,
         "bridge_version": BRIDGE_VERSION,
         "reported_at": _utcnow(),
     }
@@ -397,6 +925,17 @@ def collect_live_status(workspace: Path) -> dict:
         status["workspace_files"] = count
     except Exception:
         pass
+    # Device controls (Piece 12): each read is one quick call with a
+    # short timeout; a slow/failed read stays null and never breaks
+    # the snapshot or the poll loop.
+    vol = _safe_get_volume()
+    if vol is not None:
+        status["volume_percent"] = vol.get("volume_percent")
+        status["volume_muted"] = vol.get("muted")
+    bright = _safe_get_brightness()
+    if bright is not None:
+        status["brightness_percent"] = bright.get("brightness_percent")
+    status["wifi"] = _safe_get_wifi()
     return status
 
 
@@ -449,6 +988,27 @@ def _format_live_status(status: dict) -> str:
     lines.append("  Running apps: {}".format(len(status.get("processes") or [])))
     lines.append("  Workspace files: {}".format(
         status.get("workspace_files") if status.get("workspace_files") is not None else "not available"))
+    if status.get("volume_percent") is not None:
+        lines.append("  Volume: {}%{}".format(
+            status["volume_percent"],
+            " (muted)" if status.get("volume_muted") else ""))
+    else:
+        lines.append("  Volume: not available")
+    if status.get("brightness_percent") is not None:
+        lines.append("  Brightness: {}%".format(status["brightness_percent"]))
+    else:
+        lines.append("  Brightness: not available")
+    wifi = status.get("wifi")
+    if isinstance(wifi, dict):
+        if wifi.get("connected"):
+            sig = wifi.get("signal_percent")
+            lines.append('  Wi-Fi: connected to "{}"{}'.format(
+                wifi.get("ssid") or "unknown network",
+                f" ({sig}% signal)" if sig is not None else ""))
+        else:
+            lines.append("  Wi-Fi: not connected")
+    else:
+        lines.append("  Wi-Fi: not available")
     return "\n".join(lines)
 
 
@@ -570,6 +1130,33 @@ def execute_command(command_type: str, arguments: dict, workspace: Path) -> dict
             shot.save(out_path)
             return {"status": "succeeded", "output": json.dumps(
                 {"message": f"Screenshot saved as {out_path.name}."})}
+        if command_type == "get_volume":
+            payload, err = _get_volume()
+            return _result_from(payload, err)
+        if command_type == "set_volume":
+            level, err = _validate_level(arguments)
+            if err is not None:
+                return {"status": "failed", "error": err}
+            payload, err = _set_volume(level)
+            return _result_from(payload, err)
+        if command_type == "mute_volume":
+            payload, err = _mute_volume()
+            return _result_from(payload, err)
+        if command_type == "unmute_volume":
+            payload, err = _unmute_volume()
+            return _result_from(payload, err)
+        if command_type == "get_brightness":
+            payload, err = _get_brightness()
+            return _result_from(payload, err)
+        if command_type == "set_brightness":
+            level, err = _validate_level(arguments)
+            if err is not None:
+                return {"status": "failed", "error": err}
+            payload, err = _set_brightness(level)
+            return _result_from(payload, err)
+        if command_type == "get_wifi_status":
+            payload, err = _get_wifi_status()
+            return _result_from(payload, err)
     except Exception as exc:  # every failure is a reportable result
         return {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
     return {"status": "failed", "error": f"Unhandled command type '{command_type}'."}

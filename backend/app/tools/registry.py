@@ -203,6 +203,31 @@ class ToolRegistry:
         elif name == "get_memory_status":
             return {}
 
+        elif name in ("get_volume", "mute_volume", "unmute_volume",
+                      "get_brightness", "get_wifi_status"):
+            return {}
+
+        elif name in ("set_volume", "set_brightness"):
+            # Piece 12: level is an int 0-100. Accepts an int, an
+            # integer-valued float, or a string of digits (the Companion
+            # sends form values as strings). Rejects bools, non-numeric
+            # strings, floats with a fractional part, and out-of-range
+            # values. Missing level is an error.
+            level = args.get("level")
+            if isinstance(level, bool) or level is None:
+                raise ValueError("level must be an integer between 0 and 100")
+            if isinstance(level, int):
+                value = level
+            elif isinstance(level, float) and level.is_integer():
+                value = int(level)
+            elif isinstance(level, str) and level.strip().isdigit():
+                value = int(level.strip())
+            else:
+                raise ValueError("level must be an integer between 0 and 100")
+            if not 0 <= value <= 100:
+                raise ValueError("level must be an integer between 0 and 100")
+            return {"level": value}
+
         elif name == "capture_screenshot":
             conf_id = args.get("confirmation_id")
             validated = {}
@@ -1125,8 +1150,10 @@ tool_registry.register(
     description=(
         "Send an allowlisted command (ping, get_battery_status, "
         "get_storage_status, get_memory_status, list_files, read_text_file, "
-        "create_note, open_application, capture_screenshot) to one of the "
-        "user's approved devices. The command is only enqueued — the "
+        "create_note, open_application, capture_screenshot, get_volume, "
+        "set_volume, mute_volume, unmute_volume, get_brightness, "
+        "set_brightness, get_wifi_status) to one of the user's approved "
+        "devices. The command is only enqueued — the "
         "bridge picks it up on its next poll. Commands that need approval "
         "stay pending until the user confirms them in the Companion "
         "Activity view. Never runs arbitrary shell or Python."

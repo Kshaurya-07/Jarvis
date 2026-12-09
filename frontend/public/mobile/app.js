@@ -2735,6 +2735,18 @@ document.addEventListener("DOMContentLoaded", () => {
     { type: "create_note", label: "Create a note on the device", gated: true, args: [{ key: "title", label: "Note title", placeholder: "Shopping list", required: true }, { key: "content", label: "Note text", placeholder: "", textarea: true }] },
     { type: "open_application", label: "Open an application", gated: true, args: [{ key: "app_name", label: "Application", select: ["notepad", "calculator", "paint", "explorer", "cmd", "chrome", "edge", "firefox", "code", "word", "excel", "powerpoint", "slack", "spotify", "zoom", "vlc"], required: true }] },
     { type: "capture_screenshot", label: "Capture a screenshot", gated: true, args: [] },
+    // Piece 12 (device controls): volume / brightness / Wi-Fi status.
+    // set/mute/unmute are NOT gated — user-initiated, instantly
+    // reversible changes on the user's own approved device. None of
+    // these go in PHONE_COMMAND_TYPES: a linked Companion cannot
+    // change system state.
+    { type: "get_volume", label: "Volume status", gated: false, args: [] },
+    { type: "set_volume", label: "Set volume", gated: false, args: [{ key: "level", label: "Level (0–100)", number: true, required: true }] },
+    { type: "mute_volume", label: "Mute volume", gated: false, args: [] },
+    { type: "unmute_volume", label: "Unmute volume", gated: false, args: [] },
+    { type: "get_brightness", label: "Brightness status", gated: false, args: [] },
+    { type: "set_brightness", label: "Set brightness", gated: false, args: [{ key: "level", label: "Level (0–100)", number: true, required: true }] },
+    { type: "get_wifi_status", label: "Wi-Fi status", gated: false, args: [] },
   ];
 
   const DEVICE_COMMAND_LABELS = {};
@@ -2883,11 +2895,36 @@ document.addEventListener("DOMContentLoaded", () => {
     if (Array.isArray(live.processes)) {
       stats.push({ label: "Running apps", value: String(live.processes.length) });
     }
+    // Piece 12 (device controls): volume / brightness / Wi-Fi, shown
+    // only when the bridge actually reported them — never invented.
+    if (typeof live.volume_percent === "number") {
+      stats.push({ label: "Volume", value: live.volume_percent + "%"
+        + (live.volume_muted === true ? " · muted" : "") });
+    }
+    if (typeof live.brightness_percent === "number") {
+      stats.push({ label: "Brightness", value: live.brightness_percent + "%" });
+    }
+    let wifiNote = "";
+    if (live.wifi && typeof live.wifi === "object") {
+      let wifiValue = null;
+      if (live.wifi.connected === true) {
+        wifiValue = (typeof live.wifi.ssid === "string" && live.wifi.ssid) ? live.wifi.ssid : "Connected";
+        if (typeof live.wifi.signal_percent === "number") wifiValue += " · " + live.wifi.signal_percent + "%";
+      } else if (live.wifi.connected === false) {
+        wifiValue = "Not connected";
+      }
+      if (wifiValue) {
+        stats.push({ label: "Wi-Fi", value: wifiValue });
+        // Wi-Fi is read-only in this piece: status only, no toggle.
+        wifiNote = "Wi-Fi is read-only — switch networks on the device itself.";
+      }
+    }
     let html = "";
     if (stats.length > 0) {
       html += '<div class="live-status-grid">' + stats.map((s) =>
         '<div class="live-stat"><div class="live-stat-label">' + escapeHtml(s.label) + '</div><div class="live-stat-value">' + escapeHtml(s.value) + "</div></div>").join("") + "</div>";
     }
+    if (wifiNote) html += '<p class="settings-subtext">' + escapeHtml(wifiNote) + "</p>";
     const ago = formatLiveUpdatedAgo(device.live_updated_at || live.reported_at);
     if (ago) {
       let note = ago.text;
@@ -2906,6 +2943,178 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   function stopDevicesAutoRefresh() {
     if (devicesRefreshTimer) { clearInterval(devicesRefreshTimer); devicesRefreshTimer = null; }
+  }
+
+  // Piece 12 (device controls): volume / brightness sliders on a
+  // device card. Bridge devices only — never a linked Companion
+  // (app_version companion-web-1.0, which cannot change system
+  // state) — and never unless the device is approved. Sliders send
+  // on the `change` event only, never on every `input` tick, via the
+  // same POST /api/commands path as the composer. While a control
+  // command for a device is in flight its controls stay disabled
+  // (tracked in deviceControlBusy, so a 30s auto-refresh rebuild
+  // cannot re-enable them mid-flight).
+  const deviceControlBusy = new Set();
+  // Last outcome per device ("Volume set to 62%", or the server's
+  // error text), shown once in the rebuilt card after the list
+  // refresh that follows a control command.
+  const deviceControlStatus = new Map();
+
+  function buildDeviceControls(device) {
+    if (!device || device.app_version === COMPANION_APP_VERSION) return null;
+    if (device.status !== "approved") return null;
+    const live = (device.live_status && typeof device.live_status === "object") ? device.live_status : {};
+    const busy = deviceControlBusy.has(device.device_id);
+    const volumeAvailable = typeof live.volume_percent === "number";
+    const brightnessAvailable = typeof live.brightness_percent === "number";
+
+    const wrap = document.createElement("div");
+    wrap.className = "device-controls";
+    wrap.dataset.deviceId = device.device_id;
+
+    const title = document.createElement("h5");
+    title.className = "device-controls-title";
+    title.textContent = "Device controls";
+    wrap.appendChild(title);
+
+    const statusEl = document.createElement("p");
+    statusEl.className = "device-controls-status settings-subtext";
+    if (deviceControlStatus.has(device.device_id)) {
+      statusEl.textContent = deviceControlStatus.get(device.device_id);
+      deviceControlStatus.delete(device.device_id);
+    }
+    wrap.appendChild(statusEl);
+
+    // Volume row: slider + live value + Mute/Unmute.
+    const volumeRow = document.createElement("div");
+    volumeRow.className = "device-control-row";
+    const volumeLabel = document.createElement("label");
+    volumeLabel.className = "device-control-label";
+    volumeLabel.textContent = "Volume";
+    volumeRow.appendChild(volumeLabel);
+    const volumeSlider = document.createElement("input");
+    volumeSlider.type = "range";
+    volumeSlider.className = "device-control-slider";
+    volumeSlider.min = "0";
+    volumeSlider.max = "100";
+    volumeSlider.step = "1";
+    volumeSlider.dataset.deviceControl = "volume";
+    volumeSlider.dataset.deviceId = device.device_id;
+    volumeSlider.setAttribute("aria-label", "Volume");
+    if (volumeAvailable) volumeSlider.value = String(live.volume_percent);
+    volumeSlider.disabled = !volumeAvailable || busy;
+    volumeRow.appendChild(volumeSlider);
+    const volumeValue = document.createElement("span");
+    volumeValue.className = "device-control-value";
+    volumeValue.textContent = volumeAvailable ? live.volume_percent + "%" : "—";
+    volumeRow.appendChild(volumeValue);
+    const muteBtn = document.createElement("button");
+    muteBtn.type = "button";
+    muteBtn.className = "btn-secondary device-control-mute";
+    muteBtn.dataset.deviceControl = "mute";
+    muteBtn.dataset.deviceId = device.device_id;
+    muteBtn.textContent = live.volume_muted === true ? "Unmute" : "Mute";
+    muteBtn.disabled = !volumeAvailable || busy;
+    volumeRow.appendChild(muteBtn);
+    wrap.appendChild(volumeRow);
+    if (!volumeAvailable) {
+      const note = document.createElement("p");
+      note.className = "device-control-note settings-subtext";
+      note.textContent = "Volume not available on this device.";
+      wrap.appendChild(note);
+    }
+
+    // Brightness row: slider + live value (no mute equivalent).
+    const brightnessRow = document.createElement("div");
+    brightnessRow.className = "device-control-row";
+    const brightnessLabel = document.createElement("label");
+    brightnessLabel.className = "device-control-label";
+    brightnessLabel.textContent = "Brightness";
+    brightnessRow.appendChild(brightnessLabel);
+    const brightnessSlider = document.createElement("input");
+    brightnessSlider.type = "range";
+    brightnessSlider.className = "device-control-slider";
+    brightnessSlider.min = "0";
+    brightnessSlider.max = "100";
+    brightnessSlider.step = "1";
+    brightnessSlider.dataset.deviceControl = "brightness";
+    brightnessSlider.dataset.deviceId = device.device_id;
+    brightnessSlider.setAttribute("aria-label", "Brightness");
+    if (brightnessAvailable) brightnessSlider.value = String(live.brightness_percent);
+    brightnessSlider.disabled = !brightnessAvailable || busy;
+    brightnessRow.appendChild(brightnessSlider);
+    const brightnessValue = document.createElement("span");
+    brightnessValue.className = "device-control-value";
+    brightnessValue.textContent = brightnessAvailable ? live.brightness_percent + "%" : "—";
+    brightnessRow.appendChild(brightnessValue);
+    wrap.appendChild(brightnessRow);
+    if (!brightnessAvailable) {
+      const note = document.createElement("p");
+      note.className = "device-control-note settings-subtext";
+      note.textContent = "Brightness not available on this device.";
+      wrap.appendChild(note);
+    }
+
+    // Display-only updates while dragging; the command goes out on
+    // `change`, when the user releases the slider.
+    volumeSlider.addEventListener("input", () => { volumeValue.textContent = volumeSlider.value + "%"; });
+    volumeSlider.addEventListener("change", () => {
+      sendDeviceControlCommand(device, "set_volume", { level: Number(volumeSlider.value) }, statusEl, volumeSlider, volumeValue);
+    });
+    brightnessSlider.addEventListener("input", () => { brightnessValue.textContent = brightnessSlider.value + "%"; });
+    brightnessSlider.addEventListener("change", () => {
+      sendDeviceControlCommand(device, "set_brightness", { level: Number(brightnessSlider.value) }, statusEl, brightnessSlider, brightnessValue);
+    });
+    muteBtn.addEventListener("click", () => {
+      const muted = live.volume_muted === true;
+      sendDeviceControlCommand(device, muted ? "unmute_volume" : "mute_volume", {}, statusEl, null, null);
+    });
+    return wrap;
+  }
+
+  async function sendDeviceControlCommand(device, commandType, args, statusEl, slider, valueEl) {
+    if (!device || device.status !== "approved") return;
+    if (deviceControlBusy.has(device.device_id)) return;
+    deviceControlBusy.add(device.device_id);
+    // Disable this card's controls until the command settles.
+    const card = statusEl ? statusEl.closest(".device-controls") : null;
+    const controls = card ? card.querySelectorAll("input, button") : [];
+    controls.forEach((el) => { el.disabled = true; });
+    const doing = { set_volume: "Setting volume…", set_brightness: "Setting brightness…", mute_volume: "Muting volume…", unmute_volume: "Unmuting volume…" }[commandType] || "Sending…";
+    if (statusEl) statusEl.textContent = doing;
+    try {
+      const resp = await apiFetch("/api/commands", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ device_id: device.device_id, command_type: commandType, arguments: args }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(friendlyDetail(data.detail, "Couldn't change that setting — please try again."));
+      let done;
+      if (commandType === "set_volume") done = "Volume set to " + args.level + "%";
+      else if (commandType === "set_brightness") done = "Brightness set to " + args.level + "%";
+      else if (commandType === "mute_volume") done = "Volume muted";
+      else if (commandType === "unmute_volume") done = "Volume unmuted";
+      else done = "Sent — waiting for the device to run it…";
+      // The enqueue response carries no result (it arrives later via
+      // the device poll); the slider already shows the requested level,
+      // and the list refresh below corrects it from live status.
+      if (statusEl) statusEl.textContent = done;
+      deviceControlStatus.set(device.device_id, done);
+      deviceControlBusy.delete(device.device_id);
+      // Let the confirmation be seen, then refresh so the card shows
+      // the fresh live values the bridge reports.
+      await new Promise((r) => setTimeout(r, 1200));
+      await loadDevicesList(true);
+    } catch (e) {
+      const msg = (e && e.message) || "Couldn't change that setting — please try again.";
+      if (statusEl) statusEl.textContent = msg;
+      deviceControlStatus.set(device.device_id, msg);
+      deviceControlBusy.delete(device.device_id);
+      await loadDevicesList(true);
+    } finally {
+      deviceControlBusy.delete(device.device_id);
+    }
   }
 
   function renderDevices(devices) {
@@ -2933,6 +3142,9 @@ document.addEventListener("DOMContentLoaded", () => {
         (device.token_hint ? '<p class="settings-subtext">Secret ends in …' + escapeHtml(device.token_hint) + "</p>" : "") +
         '<div class="device-card-actions"></div>';
       const actions = card.querySelector(".device-card-actions");
+      // Piece 12: volume / brightness controls, bridge + approved only.
+      const controls = buildDeviceControls(device);
+      if (controls) card.insertBefore(controls, actions);
       if (device.status === "pending") {
         const approveBtn = document.createElement("button");
         approveBtn.className = "btn-primary";
@@ -3341,6 +3553,16 @@ document.addEventListener("DOMContentLoaded", () => {
       } else if (arg.textarea) {
         input = document.createElement("textarea");
         input.rows = 3;
+      } else if (arg.number) {
+        // Piece 12: numeric args (volume / brightness level 0–100).
+        // collectCommandArgs still reads the value as a string — the
+        // server coerces a numeric string, so nothing else changes.
+        input = document.createElement("input");
+        input.type = "number";
+        input.min = "0";
+        input.max = "100";
+        input.step = "1";
+        input.placeholder = arg.placeholder || "";
       } else {
         input = document.createElement("input");
         input.type = "text";

@@ -1971,6 +1971,82 @@ textarea.settings-input {
   margin-top: 0.75rem;
 }
 
+/* Device controls (Piece 12): volume / brightness sliders on a
+   device card. Same palette as the rest of the Companion — no new
+   colours, no animation (safe under prefers-reduced-motion). */
+.device-controls {
+  margin-top: 0.75rem;
+  padding: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.device-controls-title {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.device-controls-status {
+  margin: 0;
+}
+
+.device-control-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.device-control-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  min-width: 64px;
+  flex-shrink: 0;
+}
+
+.device-control-slider {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.device-control-slider:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.device-control-value {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  min-width: 36px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.device-control-mute {
+  padding: 0.35rem 0.6rem;
+  font-size: 0.8rem;
+  flex-shrink: 0;
+}
+
+.device-control-note {
+  margin: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .device-controls,
+  .device-control-slider { animation: none; transition: none; }
+}
+
 .result-output {
   font-family: var(--font-mono);
   font-size: 0.8rem;

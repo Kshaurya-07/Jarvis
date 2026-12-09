@@ -125,6 +125,74 @@ def test_sanitize_live_status_rejects_non_object():
         sanitize_live_status(None)
 
 
+# --- Piece 12: volume / brightness / Wi-Fi keys ---
+
+def test_sanitize_live_status_piece12_keys_pass_through():
+    clean = sanitize_live_status(_full_status(
+        volume_percent=75,
+        volume_muted=True,
+        brightness_percent=60,
+        wifi={"connected": True, "ssid": "HomeWiFi", "signal_percent": 80},
+    ))
+    assert clean["volume_percent"] == 75
+    assert clean["volume_muted"] is True
+    assert clean["brightness_percent"] == 60
+    assert clean["wifi"] == {
+        "connected": True, "ssid": "HomeWiFi", "signal_percent": 80}
+    # Old keys and the reported_at drop still hold with the new keys present.
+    assert "reported_at" not in clean
+    assert "evil_key" not in clean
+
+
+def test_sanitize_live_status_piece12_clamps_and_truncates():
+    clean = sanitize_live_status(_full_status(
+        volume_percent=150,          # clamped to 100
+        volume_muted="yes",          # not a bool -> None
+        brightness_percent=-5,       # clamped to 0
+        wifi={"connected": True, "ssid": "x" * 150, "signal_percent": 200},
+    ))
+    assert clean["volume_percent"] == 100
+    assert clean["volume_muted"] is None
+    assert clean["brightness_percent"] == 0
+    assert clean["wifi"]["ssid"] == "x" * 100
+    assert clean["wifi"]["signal_percent"] == 100
+
+
+def test_sanitize_live_status_piece12_malformed_wifi_is_none():
+    # A non-object wifi value never raises — it becomes None.
+    for bad in ("not-a-dict", 42, ["connected"], True):
+        assert sanitize_live_status(_full_status(wifi=bad))["wifi"] is None
+    # A dict with wrong-typed fields degrades field-by-field, not fatally.
+    clean = sanitize_live_status(_full_status(wifi={
+        "connected": "yes", "ssid": 123, "signal_percent": "loud"}))
+    assert clean["wifi"] == {
+        "connected": None, "ssid": None, "signal_percent": None}
+    # Absent keys are present as None, like the other sanitized keys.
+    clean = sanitize_live_status(_full_status())
+    assert clean["volume_percent"] is None
+    assert clean["volume_muted"] is None
+    assert clean["brightness_percent"] is None
+    assert clean["wifi"] is None
+
+
+def test_post_status_piece12_round_trip(client, cloud):
+    device_id, secret = _approved_device(client, USER_A)
+    body = _full_status(
+        volume_percent=33, volume_muted=False, brightness_percent=90,
+        wifi={"connected": True, "ssid": "Office-5G", "signal_percent": 72})
+    res = client.post(f"/api/devices/{device_id}/status", json=body,
+                      headers=_device_headers(device_id, secret))
+    assert res.status_code == 200, res.text
+    res = client.get(f"/api/devices/{device_id}/status", headers=_auth_headers(USER_A))
+    assert res.status_code == 200
+    live = res.json()["live_status"]
+    assert live["volume_percent"] == 33
+    assert live["volume_muted"] is False
+    assert live["brightness_percent"] == 90
+    assert live["wifi"] == {
+        "connected": True, "ssid": "Office-5G", "signal_percent": 72}
+
+
 # --- store round-trip (file backend) ---
 
 def test_store_update_device_status_round_trip(cloud):

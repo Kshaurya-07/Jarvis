@@ -57,11 +57,11 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v11: Piece 11 tablet as a command source + the
-    # linked-banner TDZ fix — bump on each shell change so the new shell
-    # reaches users instead of the old cached one).
-    assert "jarvis-mobile-v11" in sw_code
-    assert "jarvis-mobile-v10" not in sw_code
+    # Caches app shell (v12: Piece 12 device controls — bump on each
+    # shell change so the new shell reaches users instead of the old
+    # cached one).
+    assert "jarvis-mobile-v12" in sw_code
+    assert "jarvis-mobile-v11" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -526,11 +526,14 @@ def test_mobile_devices_view(client):
     assert "/api/devices/pairing-code" in js
     assert "/api/commands" in js
     assert "pending_confirmation" in js
-    # All nine Phase 1 allowlisted command types are offered.
+    # All nine Phase 1 allowlisted command types are offered, plus the
+    # seven Piece 12 device-control types.
     for command_type in (
         "ping", "get_battery_status", "get_storage_status",
         "get_memory_status", "list_files", "read_text_file",
         "create_note", "open_application", "capture_screenshot",
+        "get_volume", "set_volume", "mute_volume", "unmute_volume",
+        "get_brightness", "set_brightness", "get_wifi_status",
     ):
         assert command_type in js
     # Gated types are flagged in the UI; approval is per command.
@@ -1109,3 +1112,95 @@ def test_mobile_companion_tablet_layout_hooks(client):
     assert ".presence" in css
     # No horizontal overflow at tablet widths is a render property, not
     # a string — the render evidence lives with the Piece 11 report.
+
+
+def test_mobile_companion_piece12_device_controls(client):
+    """Verify Piece 12 (device controls): the composer offers the seven
+    volume / brightness / Wi-Fi command types (numeric Level arg for
+    the two setters, none of them gated, none offered to a linked
+    Companion phone), device cards show the new live-status fields
+    only when the bridge reported them, and approved bridge cards get
+    a "Device controls" block with volume + brightness sliders and a
+    Mute/Unmute button that sends on change via POST /api/commands."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    # Composer: the seven new types, exact entries — all ungated.
+    composer = js.split("const DEVICE_COMMAND_TYPES = [")[1].split("];")[0]
+    for entry in (
+        '{ type: "get_volume", label: "Volume status", gated: false, args: [] }',
+        '{ type: "set_volume", label: "Set volume", gated: false, args: [{ key: "level", label: "Level (0–100)", number: true, required: true }] }',
+        '{ type: "mute_volume", label: "Mute volume", gated: false, args: [] }',
+        '{ type: "unmute_volume", label: "Unmute volume", gated: false, args: [] }',
+        '{ type: "get_brightness", label: "Brightness status", gated: false, args: [] }',
+        '{ type: "set_brightness", label: "Set brightness", gated: false, args: [{ key: "level", label: "Level (0–100)", number: true, required: true }] }',
+        '{ type: "get_wifi_status", label: "Wi-Fi status", gated: false, args: [] }',
+    ):
+        assert entry in composer
+    # Number args render as <input type="number" min 0 max 100 step 1>.
+    assert "arg.number" in js
+    assert 'input.type = "number"' in js
+    assert 'input.min = "0"' in js
+    assert 'input.max = "100"' in js
+    assert 'input.step = "1"' in js
+
+    # A linked Companion phone/tablet cannot change system state: the
+    # phone allowlist must not contain any of the seven types.
+    phone = js.split("const PHONE_COMMAND_TYPES = [")[1].split("];")[0]
+    for command_type in (
+        "get_volume", "set_volume", "mute_volume", "unmute_volume",
+        "get_brightness", "set_brightness", "get_wifi_status",
+    ):
+        assert command_type not in phone
+
+    # Live status: volume (with muted suffix), brightness, Wi-Fi
+    # (SSID + signal when connected, "Not connected" otherwise) plus
+    # the one-line read-only note — all only when reported.
+    live = js.split("function renderLiveStatusHtml(device)")[1].split("let devicesRefreshTimer")[0]
+    assert "volume_percent" in live
+    assert "volume_muted" in live
+    assert '" · muted"' in live
+    assert "brightness_percent" in live
+    assert "live.wifi" in live
+    assert "signal_percent" in live
+    assert '"Not connected"' in live
+    assert "Wi-Fi is read-only — switch networks on the device itself." in live
+
+    # Controls block: bridge + approved only, volume + brightness
+    # sliders, Mute/Unmute button, "not available" notes, send on
+    # `change` (not on every `input` tick).
+    controls = js.split("function buildDeviceControls(device)")[1].split("async function sendDeviceControlCommand")[0]
+    assert '"Device controls"' in controls
+    assert "device.app_version === COMPANION_APP_VERSION" in controls
+    assert 'device.status !== "approved"' in controls
+    assert 'dataset.deviceControl = "volume"' in controls
+    assert 'dataset.deviceControl = "brightness"' in controls
+    assert 'dataset.deviceControl = "mute"' in controls
+    assert '"Volume not available on this device."' in controls
+    assert '"Brightness not available on this device."' in controls
+    assert '"Unmute"' in controls
+    assert 'addEventListener("change"' in controls
+    assert 'addEventListener("input"' in controls
+    # renderDevices inserts the block before the card actions.
+    assert "buildDeviceControls(device)" in js
+    assert "card.insertBefore(controls, actions)" in js
+
+    # Sender: same POST /api/commands shape as the composer, in-flight
+    # guard, status line, then a list refresh for fresh live values.
+    sender = js.split("async function sendDeviceControlCommand")[1].split("function renderDevices")[0]
+    assert '"/api/commands"' in sender
+    assert '"POST"' in sender
+    assert "deviceControlBusy" in sender
+    assert '"Setting volume…"' in sender
+    assert '"Volume set to "' in sender
+    assert '"Volume muted"' in sender
+    assert "loadDevicesList(true)" in sender
+
+    # CSS: controls block + sliders in the existing design system.
+    css_res = client.get("/mobile/style.css")
+    assert css_res.status_code == 200
+    css = css_res.text
+    assert ".device-controls" in css
+    assert ".device-control-slider" in css
+    assert "accent-color: var(--accent)" in css

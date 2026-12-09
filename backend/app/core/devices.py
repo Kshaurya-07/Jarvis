@@ -45,6 +45,14 @@ DEVICE_COMMAND_ALLOWLIST: FrozenSet[str] = frozenset({
     "create_note",
     "open_application",
     "capture_screenshot",
+    # Piece 12: device controls (laptop/bridge only — never Companion).
+    "get_volume",
+    "set_volume",
+    "mute_volume",
+    "unmute_volume",
+    "get_brightness",
+    "set_brightness",
+    "get_wifi_status",
 })
 
 # Commands that stay pending_confirmation until the user approves exactly
@@ -76,8 +84,9 @@ PHONE_COMMAND_VIEWS: FrozenSet[str] = frozenset({
 
 # Deliberately OUT of v1: arbitrary shell/Python (no such tool exists),
 # delete_reminder / forget_item / delete_note (no remote deletion),
-# browser_* (Phase 2), get_wifi_status / volume / brightness (stubs only),
-# cloud-side tools (they already run on the server).
+# browser_* (Phase 2), a Wi-Fi TOGGLE (destructive — it could drop the
+# bridge's own connection; Wi-Fi status is read-only), and cloud-side
+# tools (they already run on the server).
 
 DEVICE_TYPES: FrozenSet[str] = frozenset({"laptop", "phone", "tablet", "other"})
 
@@ -321,6 +330,24 @@ def sanitize_live_status(payload: Any) -> Dict[str, Any]:
     out["processes"] = processes
     workspace_files = _num(payload.get("workspace_files"), 0)
     out["workspace_files"] = int(workspace_files) if workspace_files is not None else None
+    # Piece 12: device controls. Same strict style as above: numbers
+    # coerced into range, bool only when actually a bool, wifi validated
+    # key-by-key; a malformed wifi value becomes None, never an exception.
+    out["volume_percent"] = _num(payload.get("volume_percent"), 0, 100)
+    out["volume_muted"] = payload.get("volume_muted") if isinstance(
+        payload.get("volume_muted"), bool) else None
+    out["brightness_percent"] = _num(payload.get("brightness_percent"), 0, 100)
+    wifi = payload.get("wifi")
+    if isinstance(wifi, dict):
+        ssid = wifi.get("ssid")
+        out["wifi"] = {
+            "connected": wifi.get("connected") if isinstance(
+                wifi.get("connected"), bool) else None,
+            "ssid": ssid.strip()[:100] if isinstance(ssid, str) and ssid.strip() else None,
+            "signal_percent": _num(wifi.get("signal_percent"), 0, 100),
+        }
+    else:
+        out["wifi"] = None
     if isinstance(payload.get("bridge_version"), str) and payload["bridge_version"].strip():
         out["bridge_version"] = payload["bridge_version"].strip()[:50]
     else:
