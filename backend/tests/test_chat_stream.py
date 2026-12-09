@@ -213,8 +213,9 @@ def test_tool_path_stream_executes_tool(monkeypatch):
     assert _usage_count(USER_S) == 1
 
 
-def test_503_before_first_chunk_retries_once(monkeypatch):
-    """(c) A 503 raised before the first chunk retries once, then streams."""
+def test_503_before_first_chunk_moves_to_next_model(monkeypatch):
+    """(c) A 503 raised before the first chunk moves to the next model in
+    the chain, which streams. The chain IS the retry now."""
     captured = {}
     resp = _stream(
         monkeypatch, USER_S, "hello", [],
@@ -225,7 +226,7 @@ def test_503_before_first_chunk_retries_once(monkeypatch):
     events = _parse_sse(resp.text)
     assert [e for e, _ in events] == ["meta", "text", "text", "done"]
     assert events[-1][1]["reply"] == "Hi there"
-    assert len(captured["stream_calls"]) == 2  # failed attempt + retry
+    assert len(captured["stream_calls"]) == 2  # failed model + next model
 
 
 def test_deadline_expiry_mid_stream_yields_timeout(monkeypatch):
@@ -396,24 +397,29 @@ def test_stream_call_returns_async_iterator_without_network():
         )
 
 
-def test_stream_503_falls_back_to_fallback_model(monkeypatch):
-    """(i) Primary stays overloaded after its retry: the stream falls
-    back to GEMINI_FALLBACK_MODEL once, like the non-streaming path.
-    Guards the 2026-12-09 fallback wiring: the stream retry must not
-    give up without trying the fallback."""
+def test_stream_503_walks_chain_in_order(monkeypatch):
+    """(i) A 503 on the first models walks the chain in order until one
+    streams. Guards the 2026-12-10 chain wiring: the stream must not
+    give up without trying the next models. With GEMINI_FALLBACK_MODEL
+    set to gemini-3.5-flash-lite, that model IS the chain's first
+    (fastest), so the first stream call uses it."""
+    from app.core.gemini_errors import build_model_chain
+
     monkeypatch.setattr(settings, "GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite")
     captured = {}
     resp = _stream(
         monkeypatch, USER_S, "hello", [],
         [_FakeGeminiError(503, "model overloaded"),
          _FakeGeminiError(503, "model overloaded"),
-         [_chunk("Hi from fallback")]],
+         [_chunk("Hi from the third model")]],
         captured,
     )
     assert resp.status_code == 200, resp.text
     events = _parse_sse(resp.text)
     assert [e for e, _ in events] == ["meta", "text", "done"]
-    assert events[-1][1]["reply"] == "Hi from fallback"
-    assert len(captured["stream_calls"]) == 3  # primary x2, then fallback
-    assert captured["stream_calls"][2]["model"] == "gemini-3.5-flash-lite"
+    assert events[-1][1]["reply"] == "Hi from the third model"
+    assert len(captured["stream_calls"]) == 3  # first three models in the chain
+    chain = build_model_chain(settings.GEMINI_MODEL, "gemini-3.5-flash-lite")
+    assert [c["model"] for c in captured["stream_calls"]] == chain[:3]
+    assert chain[0] == "gemini-3.5-flash-lite"  # the configured fallback, first
     assert _usage_count(USER_S) == 1

@@ -6,7 +6,7 @@ model call had ~3s left inside the 10s function timeout. The fixes:
 
 1. The fast-path decision now happens BEFORE building tool declarations
    and loading chat history — "hello" needs neither.
-2. The 8s chat budget starts at request entry, not after DB work.
+2. The 9s chat budget starts at request entry, not after DB work.
 3. The usage check is one query (``count_usage_both``) instead of two.
 4. ``ensure_schema`` runs on the caller's connection (one Neon connection
    instead of two on a cold first access) and retries once on the
@@ -126,12 +126,12 @@ def test_tool_path_loads_history_and_declarations(monkeypatch):
 
 
 def test_chat_budget_starts_at_request_entry(monkeypatch):
-    """The 8s budget must start when the request arrives, not after DB work.
+    """The 9s budget must start when the request arrives, not after DB work.
 
     A slow key lookup (0.5s here, standing in for a cold Neon round-trip)
     must eat into the budget: the deadline passed to the model call is
-    ~8.0s after chat start, not ~8.5s. Before the fix the deadline was
-    set after history load, silently giving the model a full 8s on top of
+    ~9.0s after chat start, not ~9.5s. Before the fix the deadline was
+    set after history load, silently giving the model a full 9s on top of
     slow pre-call work — which is what pushed cold calls past Vercel's 10s.
     """
     import asyncio
@@ -162,8 +162,8 @@ def test_chat_budget_starts_at_request_entry(monkeypatch):
         resp = _chat(monkeypatch, "hello", [_ok_response("Hello!")], captured)
     assert resp.status_code == 200, resp.text
     assert len(captured["calls"]) == 1
-    # The deadline must be ~8s from request entry (within 0.3s), not 8s
-    # from after the 0.5s lookup (which would read ~8.5s).
+    # The deadline must be ~9s from request entry (within 0.3s), not 9s
+    # from after the 0.5s lookup (which would read ~9.5s).
     deadline = captured.get("deadline")
     assert deadline is not None
     assert abs((deadline - start) - CHAT_TIME_BUDGET_SECONDS) < 0.3

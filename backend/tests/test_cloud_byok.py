@@ -625,9 +625,11 @@ def test_postgres_store_scopes_memories_per_user(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Friendly Gemini errors, one retry on 503, fast path, 10s budget
-# (live bugs, 2026-11-11: a 503 dumped raw API JSON into chat, and a slow
-# chat hit Vercel's 10s limit as a raw HTTP 504).
+# Friendly Gemini errors, model chain, fast path, 9s budget inside Vercel's
+# 10s wall (live bugs, 2026-11-11: a 503 dumped raw API JSON into chat, and
+# a slow chat hit Vercel's 10s limit as a raw HTTP 504; 2026-12-10: the
+# chain replaced "primary, retry once, fallback once" so a slow or
+# overloaded model is skipped for the next one in the chain).
 # ---------------------------------------------------------------------------
 
 _OVERLOADED_JSON = {
@@ -722,8 +724,8 @@ def test_gemini_client_declares_at_least_10s_deadline():
     declared deadline under 10s — 400 INVALID_ARGUMENT, "Manually set
     deadline 7s is too short. Minimum allowed deadline is 10s." The SDK
     HttpOptions.timeout is the deadline Google sees, so it must stay
-    >= 10s. The real per-call cap is the client-side wait_for
-    (GEMINI_CALL_TIMEOUT_SECONDS, 7s)."""
+    >= 10s. The real per-model cap is the client-side wait_for
+    (GEMINI_CALL_TIMEOUT_SECONDS, 3s)."""
     from unittest.mock import MagicMock
 
     from app.core.gemini_errors import GEMINI_CALL_TIMEOUT_SECONDS, GEMINI_HTTP_TIMEOUT_SECONDS
@@ -745,16 +747,16 @@ def test_gemini_client_declares_at_least_10s_deadline():
     assert http_options.timeout >= 10000  # milliseconds
 
 
-def test_chat_gemini_503_retries_once_and_shows_friendly_message(monkeypatch):
-    """A 503 is retried exactly once, then the user sees the friendly busy
-    message — never the raw API error JSON (the live 2026-11-11 bug)."""
+def test_chat_gemini_503_walks_chain_and_shows_friendly_message(monkeypatch):
+    """A 503 on EVERY model walks the whole chain in order, then the user
+    sees the friendly busy message — never the raw API error JSON (the
+    live 2026-11-11 bug). The chain replaced "retry the same model once":
+    a 503 moves to the NEXT model immediately, no 2s delay."""
+    from app.core.gemini_errors import build_model_chain
+
     captured = {}
-    script = [
-        genai_errors.ServerError(503, _OVERLOADED_JSON),
-        genai_errors.ServerError(503, _OVERLOADED_JSON),
-    ]
-    with patch("app.core.gemini_errors.asyncio.sleep", new=AsyncMock()):
-        resp = _chat_with_scripted_gemini(monkeypatch, "hello", script, captured)
+    script = [genai_errors.ServerError(503, _OVERLOADED_JSON)]
+    resp = _chat_with_scripted_gemini(monkeypatch, "hello", script, captured)
     assert resp.status_code == 200, resp.text
     data = resp.json()
     assert data["success"] is False
@@ -762,38 +764,48 @@ def test_chat_gemini_503_retries_once_and_shows_friendly_message(monkeypatch):
     assert data["error"] == "gemini_overloaded"
     assert "UNAVAILABLE" not in data["reply"]
     assert "{'error'" not in data["reply"]
-    assert len(captured["calls"]) == 2  # initial attempt + exactly one retry
+    # The fake repeats the last script entry, so every model 503s: the
+    # chain is walked in full, in order, before giving up.
+    chain = build_model_chain(settings.GEMINI_MODEL, settings.GEMINI_FALLBACK_MODEL)
+    assert [c["model"] for c in captured["calls"]] == chain
+    assert len(captured["calls"]) == len(chain)
 
 
-def test_chat_gemini_503_succeeds_on_retry(monkeypatch):
-    """A 503 followed by a good reply on the retry returns the reply."""
+def test_chat_gemini_503_succeeds_on_next_model(monkeypatch):
+    """A 503 on the first model moves to the next one in the chain, which
+    replies — the chain IS the retry now (no same-model retry, no delay)."""
     captured = {}
     script = [genai_errors.ServerError(503, _OVERLOADED_JSON), _ok_response("Hi there!")]
-    with patch("app.core.gemini_errors.asyncio.sleep", new=AsyncMock()):
-        resp = _chat_with_scripted_gemini(monkeypatch, "hello", script, captured)
+    resp = _chat_with_scripted_gemini(monkeypatch, "hello", script, captured)
     assert resp.status_code == 200, resp.text
     assert resp.json()["success"] is True
     assert resp.json()["reply"] == "Hi there!"
     assert len(captured["calls"]) == 2
+    assert captured["calls"][0]["model"] != captured["calls"][1]["model"]
 
 
-def test_chat_gemini_503_falls_back_when_configured(monkeypatch):
-    """With GEMINI_FALLBACK_MODEL set, a still-overloaded primary model is
-    tried once on the fallback (Google docs also list gemini-3.5-flash-lite)."""
+def test_chat_gemini_chain_uses_configured_fallback(monkeypatch):
+    """With GEMINI_FALLBACK_MODEL set, it is a member of the chain — in
+    its ordered position, never ignored. Here the fallback
+    (gemini-3.5-flash-lite) IS the chain's first model (fastest), so the
+    first call uses it; a 503 there moves to the next models in order."""
+    from app.core.gemini_errors import build_model_chain
+
     monkeypatch.setattr(settings, "GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite")
     captured = {}
     script = [
         genai_errors.ServerError(503, _OVERLOADED_JSON),
         genai_errors.ServerError(503, _OVERLOADED_JSON),
-        _ok_response("Hi from the fallback!"),
+        _ok_response("Hi from the third model!"),
     ]
-    with patch("app.core.gemini_errors.asyncio.sleep", new=AsyncMock()):
-        resp = _chat_with_scripted_gemini(monkeypatch, "hello", script, captured)
+    resp = _chat_with_scripted_gemini(monkeypatch, "hello", script, captured)
     assert resp.status_code == 200, resp.text
     assert resp.json()["success"] is True
-    assert resp.json()["reply"] == "Hi from the fallback!"
+    assert resp.json()["reply"] == "Hi from the third model!"
     assert len(captured["calls"]) == 3
-    assert captured["calls"][2]["model"] == "gemini-3.5-flash-lite"
+    chain = build_model_chain(settings.GEMINI_MODEL, "gemini-3.5-flash-lite")
+    assert [c["model"] for c in captured["calls"]] == chain[:3]
+    assert chain[0] == "gemini-3.5-flash-lite"  # the configured fallback, first
 
 
 def test_chat_gemini_401_shows_key_message_no_retry(monkeypatch):
@@ -812,9 +824,12 @@ def test_chat_gemini_401_shows_key_message_no_retry(monkeypatch):
     assert len(captured["calls"]) == 1
 
 
-def test_chat_gemini_timeout_fails_fast_with_friendly_message(monkeypatch):
-    """A slow Gemini call fails fast with the timeout message — no hang,
-    no retry, no raw exception in chat."""
+def test_chat_gemini_timeout_moves_to_next_model(monkeypatch):
+    """A slow model does not hang the chat: a timeout moves to the next
+    model in the chain. If EVERY model times out, the user gets the
+    friendly timeout message — no hang, no raw exception in chat."""
+    from app.core.gemini_errors import build_model_chain
+
     captured = {}
     script = [httpx.TimeoutException("timed out")]
     resp = _chat_with_scripted_gemini(monkeypatch, "hello", script, captured)
@@ -822,13 +837,16 @@ def test_chat_gemini_timeout_fails_fast_with_friendly_message(monkeypatch):
     assert resp.json()["success"] is False
     assert resp.json()["reply"] == "That took too long — please try again."
     assert resp.json()["error"] == "gemini_timeout"
-    assert len(captured["calls"]) == 1
+    # The fake raises instantly, so the whole chain is walked (fast
+    # failures are cheap) before the timeout message is shown.
+    chain = build_model_chain(settings.GEMINI_MODEL, settings.GEMINI_FALLBACK_MODEL)
+    assert [c["model"] for c in captured["calls"]] == chain
 
 
-def test_retry_skipped_when_chat_budget_spent():
-    """The 503 retry is budget-aware: with no budget left the helper raises
-    without calling the model at all; with barely any budget it tries once
-    and does not retry."""
+def test_chain_skipped_when_chat_budget_spent():
+    """The chain is budget-aware: with no budget left the helper raises
+    without calling the model at all; with barely any budget it tries
+    models only while enough time remains to start one."""
     from app.core.gemini_errors import generate_content_with_retry
 
     class FailingModels:
@@ -853,14 +871,20 @@ def test_retry_skipped_when_chat_budget_spent():
         )
     assert client.models.calls == 0
 
+    # A +3s deadline with instant 503s: the chain is walked (each attempt
+    # is instant, so the budget never runs out mid-chain) and the last
+    # 503 is raised — no retry delay, no hang.
+    from app.core.gemini_errors import build_model_chain
+
+    client2 = FakeClient()
     with pytest.raises(genai_errors.ServerError):
         asyncio.run(
             generate_content_with_retry(
-                client, model="gemini-3.8-flash", contents=[], config=None,
+                client2, model="gemini-3.8-flash", contents=[], config=None,
                 deadline=time.monotonic() + 3,
             )
         )
-    assert client.models.calls == 1  # one attempt, no retry, no 2s sleep
+    assert client2.models.calls == len(build_model_chain("gemini-3.8-flash", ""))
 
 
 def test_chat_simple_greeting_uses_fast_path_no_tools(monkeypatch):

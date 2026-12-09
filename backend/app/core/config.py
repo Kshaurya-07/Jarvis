@@ -88,10 +88,14 @@ class Settings(BaseSettings):
     # gemini-3.8-flash is the current default: Google retired the previous
     # 2.5 default for new users (API 404 "model is no longer available").
     GEMINI_MODEL: str = "gemini-3.8-flash"
-    # Optional fallback model, tried once when the primary model stays
-    # overloaded (503) after the single retry. Google's docs point new
-    # projects at gemini-3.5-flash-lite as well as gemini-3.8-flash.
-    # Empty (default) = no fallback, the friendly busy message is shown.
+    # Optional fallback model. It is a member of the model chain
+    # (backend/app/core/gemini_errors.py MODEL_CHAIN): a chat call walks
+    # every currently-available model, fastest first, until one replies,
+    # so the fallback is tried in its ordered position — not once, after
+    # a retry, as before. Empty (default) = the chain is just the
+    # curated list; when every model fails, the friendly busy message
+    # is shown. Google's docs point new projects at
+    # gemini-3.5-flash-lite as well as gemini-3.8-flash.
     GEMINI_FALLBACK_MODEL: str = ""
 
     # Storage paths

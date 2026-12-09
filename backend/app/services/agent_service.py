@@ -12,13 +12,11 @@ from app.core.config import settings
 from app.core.gemini_errors import (
     CHAT_TIME_BUDGET_SECONDS,
     GEMINI_CALL_TIMEOUT_SECONDS,
-    GEMINI_FALLBACK_MIN_REMAINING_SECONDS,
     GEMINI_HTTP_TIMEOUT_SECONDS,
-    GEMINI_RETRY_DELAY_SECONDS,
-    GEMINI_RETRY_MIN_REMAINING_SECONDS,
+    build_model_chain,
     classify_gemini_error,
     generate_content_with_retry,
-    is_retryable_gemini_error,
+    is_chain_continuing_error,
 )
 from app.core.logger import app_logger
 from app.core.store import get_user_store
@@ -243,68 +241,48 @@ async def _stream_one_call(client, model, contents, config, deadline):
 
 async def _stream_generate_with_retry(client, *, model, contents, config,
                                        fallback_model="", deadline=None):
-    """Yield chunks from ``generate_content_stream`` with pre-first-chunk retry.
+    """Yield chunks from ``generate_content_stream``, walking the model chain.
 
     Mirrors :func:`generate_content_with_retry` but for the streaming call:
 
-    - If the call fails with a retryable 503/overloaded error BEFORE its
-      first chunk, retry the primary model once after
-      ``GEMINI_RETRY_DELAY_SECONDS`` (only when at least
-      ``GEMINI_RETRY_MIN_REMAINING_SECONDS`` of the budget remain).
-    - If the primary model stays overloaded and a fallback model is
-      configured, try the fallback once before the first chunk (only when
-      at least ``GEMINI_FALLBACK_MIN_REMAINING_SECONDS`` remain).
-    - Once a chunk has flowed, NEVER retry: the caller has already
-      streamed partial text to the user, so the error propagates as-is.
+    - Tries each model in :func:`build_model_chain` order (fastest first)
+      until one yields a first chunk. A model that fails BEFORE its first
+      chunk with a chain-continuing error (404 gone, 503 overloaded,
+      timeout, 429 rate-limited) is skipped immediately for the next
+      model — no delay, so 2-3 models fit inside one request's ~9s
+      budget. A bad key (401/403) or an unknown error raises at once.
+    - Once a chunk has flowed, NEVER switch models: the caller has
+      already streamed partial text to the user, so the error propagates
+      as-is.
 
-    Raises the last exception when everything fails; callers translate it
-    with :func:`classify_gemini_error`. Raises ``TimeoutError`` without
-    calling the model at all when the budget is already spent.
+    Raises the last exception when every model fails before a first
+    chunk; callers translate it with :func:`classify_gemini_error`.
+    Raises ``TimeoutError`` without calling the model at all when the
+    budget is already spent.
     """
     if deadline is None:
         deadline = time.monotonic() + CHAT_TIME_BUDGET_SECONDS
-    fallback_model = (fallback_model or "").strip()
+    chain = build_model_chain(model, fallback_model)
 
     last_exc: Optional[BaseException] = None
-    for attempt in (1, 2):
+    for candidate in chain:
         if time.monotonic() > deadline - 1.0:
             raise TimeoutError("Gemini call exceeded the chat time budget")
         saw_chunk = False
         try:
-            async for chunk in _stream_one_call(client, model, contents, config, deadline):
+            async for chunk in _stream_one_call(client, candidate, contents, config, deadline):
                 saw_chunk = True
                 yield chunk
             return
         except Exception as exc:  # noqa: BLE001 — classified by the caller
             last_exc = exc
-            if saw_chunk or not is_retryable_gemini_error(exc):
+            if saw_chunk or not is_chain_continuing_error(exc):
                 raise
-            if attempt == 2:
-                break
-            remaining = deadline - time.monotonic()
-            if remaining < GEMINI_RETRY_MIN_REMAINING_SECONDS:
-                app_logger.warning(
-                    "Gemini overloaded but only %.1fs of the chat budget remain; "
-                    "skipping the stream retry so the request fails fast.",
-                    remaining,
-                )
-                break
             app_logger.warning(
-                "Gemini overloaded (stream attempt %d), retrying once in %.0fs.",
-                attempt,
-                GEMINI_RETRY_DELAY_SECONDS,
+                "Gemini stream model %s failed (%s); trying the next model in the chain.",
+                candidate,
+                classify_gemini_error(exc)[0],
             )
-            await asyncio.sleep(GEMINI_RETRY_DELAY_SECONDS)
-
-    if fallback_model and (deadline - time.monotonic()) >= GEMINI_FALLBACK_MIN_REMAINING_SECONDS:
-        app_logger.info(
-            "Gemini primary model %s stayed overloaded; trying fallback model %s (stream).",
-            model,
-            fallback_model,
-        )
-        async for chunk in _stream_one_call(client, fallback_model, contents, config, deadline):
-            yield chunk
-        return
 
     assert last_exc is not None  # a loop iteration always ran or raised
     raise last_exc
@@ -410,10 +388,10 @@ class AgentService:
             )
 
         # The chat time budget starts at request entry, not after DB work:
-        # Vercel kills the function at 10s, so the 8s budget must cover the
+        # Vercel kills the function at 10s, so the 9s budget must cover the
         # whole request (key lookup, usage check, model call, history
         # save). Starting it after history load — as before — silently gave
-        # the model up to 8s AFTER slow pre-call work, which is what pushed
+        # the model up to 9s AFTER slow pre-call work, which is what pushed
         # cold "hello" calls past Vercel's 10s limit.
         t0 = time.monotonic()
         deadline = t0 + CHAT_TIME_BUDGET_SECONDS
@@ -535,7 +513,7 @@ class AgentService:
             contents: List[types.Content] = []
             # Conversation history: the last few turns give Gemini context for
             # follow-ups ("and what about tomorrow?"). Capped and truncated so
-            # the prompt stays small inside the 8s budget; best-effort — a
+            # the prompt stays small inside the 9s budget; best-effort — a
             # store failure must never break chat.
             try:
                 store = get_user_store()
