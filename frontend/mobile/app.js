@@ -37,7 +37,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const drawerBackdrop = document.getElementById("drawer-backdrop");
   const sidebarItems = document.querySelectorAll(".sidebar-item");
   const views = document.querySelectorAll(".view");
-  const VIEWS = ["chat", "ideas", "library", "connectors", "activity", "devices", "settings"];
+  const VIEWS = ["chat", "ideas", "library", "connectors", "activity", "devices", "status", "settings"];
   let currentView = "chat";
 
   // Activity view
@@ -3377,6 +3377,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (name === "activity") loadActivity();
     if (name === "devices") { loadDevices(); startDevicesAutoRefresh(); }
     else stopDevicesAutoRefresh();
+    if (name === "status") loadStatus();
     if (name === "settings") { loadDataBackups(); loadDevicesSummary(); if (meState.authenticated) { loadNotificationsStatus(); loadExtensionTokens(); } }
     if (name === "chat") chatStream.scrollTop = chatStream.scrollHeight;
   }
@@ -4004,6 +4005,363 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   if (refreshActionsBtn) refreshActionsBtn.addEventListener("click", loadActivity);
+
+  // --- Piece 23: System Status view ---
+  // One honest row per part of Jarvis, from real endpoints, fetched when
+  // the view is shown (and on Refresh). Every endpoint is fetched
+  // independently: a failed endpoint makes only its own row
+  // "Unknown — could not check" and never blocks the other rows.
+  // States are derived from the real data, never hardcoded:
+  //   Working — the source says this part is set up and usable.
+  //   Needs attention — set up but something is wrong or incomplete.
+  //   Off — deliberately off (a real off state, not a failure).
+  //   Not set up — nothing configured yet.
+  //   Unknown — the check itself failed, or the user is signed out.
+  // Field-name notes: /api/auth/key/status serves `hint` / `created_at`
+  // (KeyStatusResponse); `key_hint` / `key_created_at` are accepted too
+  // so the row keeps working if the contract renames them. /api/health
+  // may carry `gemini_fallback_configured` (added by a parallel backend
+  // change) — it is OPTIONAL: when absent the fallback is Unknown, never
+  // a fake state. Devices reuse the Piece 7 staleness rule:
+  // PRESENCE_OFFLINE_AFTER_MS (5 minutes) — no new threshold invented.
+  const statusSummaryEl = document.getElementById("status-summary");
+  const statusListEl = document.getElementById("status-list");
+  const statusRefreshBtn = document.getElementById("status-refresh-btn");
+  const STATUS_UNKNOWN_DETAIL = "Unknown — could not check";
+  const STATUS_SIGNIN_DETAIL = "Sign in to check";
+  const STATUS_BADGE_CLASS = {
+    "Working": "badge-green",
+    "Needs attention": "badge-amber",
+    "Off": "badge-grey",
+    "Not set up": "badge-blue",
+    "Unknown": "badge-grey",
+  };
+  const STATUS_ACTION_KEY = { label: "Open Settings → Your Gemini key", view: "settings", section: "settings-key-section" };
+  const STATUS_ACTION_CONNECTORS = { label: "Open Connectors", view: "connectors" };
+  const STATUS_ACTION_NOTIFICATIONS = { label: "Open Settings → Notifications", view: "settings", section: "settings-notifications-section" };
+  const STATUS_ACTION_DEVICES = { label: "Open Devices", view: "devices" };
+  const STATUS_ACTION_EXTENSION = { label: "Open Settings → Browser extension", view: "settings", section: "settings-extension-section" };
+  const STATUS_ACTION_BENCHMARKS = { label: "See benchmarks in Activity", view: "activity" };
+
+  // Fetch one status endpoint independently. Returns { data } on success,
+  // { failed: true, status } on any non-OK / network failure, and
+  // { signedOut: true } on 401 — the caller decides the row's state.
+  async function fetchStatusJson(endpoint) {
+    try {
+      const resp = await apiFetch(endpoint, { cache: "no-store" });
+      if (resp.status === 401) return { signedOut: true };
+      if (!resp.ok) return { failed: true, status: resp.status };
+      return { data: await resp.json() };
+    } catch (_) {
+      return { failed: true, status: 0 };
+    }
+  }
+
+  function statusUnknownRow(id, title, action) {
+    return { id, title, state: "Unknown", detail: STATUS_UNKNOWN_DETAIL, action: action || null };
+  }
+
+  function statusSignedOutRow(id, title, action) {
+    return { id, title, state: "Unknown", detail: STATUS_SIGNIN_DETAIL, action: action || null };
+  }
+
+  // (a) Chat / Gemini key. A green Working means the key is configured —
+  // NOT that a real reply was received; the note under the row says so.
+  function statusChatRow(keyRes, healthRes) {
+    const fallback = healthRes.data && typeof healthRes.data.gemini_fallback_configured === "boolean"
+      ? healthRes.data.gemini_fallback_configured : null;
+    const fallbackText = fallback === true ? "Fallback key: configured."
+      : fallback === false ? "Fallback key: not configured." : "Fallback key: unknown.";
+    if (keyRes.signedOut) return statusSignedOutRow("chat", "Chat (Gemini)", STATUS_ACTION_KEY);
+    if (keyRes.failed || !keyRes.data || typeof keyRes.data !== "object") {
+      return statusUnknownRow("chat", "Chat (Gemini)", STATUS_ACTION_KEY);
+    }
+    const hint = keyRes.data.hint || keyRes.data.key_hint || null;
+    const hintText = hint ? " (" + hint + ")" : "";
+    if (!keyRes.data.has_key) {
+      return { id: "chat", title: "Chat (Gemini)", state: "Not set up",
+        detail: "No Gemini key saved yet — add your free key to chat. " + fallbackText,
+        action: STATUS_ACTION_KEY };
+    }
+    if (keyRes.data.valid === false) {
+      return { id: "chat", title: "Chat (Gemini)", state: "Needs attention",
+        detail: "Key saved" + hintText + " but Google reported it invalid — check the key. " + fallbackText,
+        action: STATUS_ACTION_KEY };
+    }
+    return { id: "chat", title: "Chat (Gemini)", state: "Working",
+      detail: "Key saved" + hintText + ". " + fallbackText,
+      note: "Key configured — send a message to confirm a live reply" };
+  }
+
+  // (b) Web search, from the public /api/health payload.
+  function statusSearchRow(healthRes) {
+    if (healthRes.failed || !healthRes.data || typeof healthRes.data !== "object") {
+      return statusUnknownRow("search", "Web search");
+    }
+    if (healthRes.data.search_configured) {
+      const provider = typeof healthRes.data.search_provider === "string" && healthRes.data.search_provider
+        ? " (provider: " + healthRes.data.search_provider + ")" : "";
+      return { id: "search", title: "Web search", state: "Working",
+        detail: "Web search is configured" + provider + "." };
+    }
+    return { id: "search", title: "Web search", state: "Off",
+      detail: "Web search is not configured — Jarvis can't search the web yet." };
+  }
+
+  // (c) Google connectors, from GET /api/connectors/catalog. Only the 9
+  // provider:"google" entries count; "connected" means the stored scopes
+  // cover that connector, "available" with missing_scopes means it needs
+  // a re-connect, and account_email tells whether Google is connected
+  // at all.
+  function statusConnectorsRow(catalogRes) {
+    if (catalogRes.signedOut) return statusSignedOutRow("connectors", "Google connectors", STATUS_ACTION_CONNECTORS);
+    if (catalogRes.failed || !catalogRes.data || !Array.isArray(catalogRes.data.connectors)) {
+      return statusUnknownRow("connectors", "Google connectors", STATUS_ACTION_CONNECTORS);
+    }
+    const google = catalogRes.data.connectors.filter((c) => c && c.provider === "google");
+    if (google.length === 0) {
+      return { id: "connectors", title: "Google connectors", state: "Unknown",
+        detail: "The catalogue returned no Google connectors.", action: STATUS_ACTION_CONNECTORS };
+    }
+    const connected = google.filter((c) => c.status === "connected");
+    const needReconnect = google.filter((c) => c.status === "available"
+      && Array.isArray(c.missing_scopes) && c.missing_scopes.length > 0);
+    const accountConnected = google.some((c) => !!c.account_email);
+    if (connected.length === google.length) {
+      return { id: "connectors", title: "Google connectors", state: "Working",
+        detail: "All " + google.length + " Google connectors connected." };
+    }
+    if (connected.length > 0) {
+      let detail = connected.length + " of " + google.length + " Google connectors connected.";
+      if (needReconnect.length > 0) {
+        detail += " " + needReconnect.length + " need" + (needReconnect.length === 1 ? "s" : "")
+          + " a re-connect for missing scopes.";
+      }
+      return { id: "connectors", title: "Google connectors", state: "Needs attention",
+        detail, action: STATUS_ACTION_CONNECTORS };
+    }
+    if (accountConnected) {
+      return { id: "connectors", title: "Google connectors", state: "Needs attention",
+        detail: "Google account connected, but no connector has its scopes yet — re-connect to enable them.",
+        action: STATUS_ACTION_CONNECTORS };
+    }
+    return { id: "connectors", title: "Google connectors", state: "Not set up",
+      detail: "No Google apps connected yet — connect Gmail and Calendar to let Jarvis read them.",
+      action: STATUS_ACTION_CONNECTORS };
+  }
+
+  // (d) Push notifications, from GET /api/notifications/status.
+  function statusNotificationsRow(notifRes) {
+    if (notifRes.signedOut) return statusSignedOutRow("notifications", "Push notifications", STATUS_ACTION_NOTIFICATIONS);
+    if (notifRes.failed || !notifRes.data || typeof notifRes.data !== "object") {
+      return statusUnknownRow("notifications", "Push notifications", STATUS_ACTION_NOTIFICATIONS);
+    }
+    if (!notifRes.data.vapid_configured) {
+      return { id: "notifications", title: "Push notifications", state: "Not set up",
+        detail: "Push notifications are not set up on the server yet." };
+    }
+    if (notifRes.data.enabled) {
+      const subs = Number.isFinite(notifRes.data.subscriptions_count) ? notifRes.data.subscriptions_count : 0;
+      return { id: "notifications", title: "Push notifications", state: "Working",
+        detail: "Notifications on — " + subs + (subs === 1 ? " device" : " devices") + " subscribed." };
+    }
+    return { id: "notifications", title: "Push notifications", state: "Off",
+      detail: "Notifications are set up, but no device is subscribed yet — enable them in Settings.",
+      action: STATUS_ACTION_NOTIFICATIONS };
+  }
+
+  // (e) Daily briefing, from the same /api/notifications/status payload.
+  function statusBriefingRow(notifRes) {
+    if (notifRes.signedOut) return statusSignedOutRow("briefing", "Daily briefing", STATUS_ACTION_NOTIFICATIONS);
+    if (notifRes.failed || !notifRes.data || typeof notifRes.data !== "object") {
+      return statusUnknownRow("briefing", "Daily briefing", STATUS_ACTION_NOTIFICATIONS);
+    }
+    const lastSent = notifRes.data.briefing_last_sent_date || null;
+    const lastSentText = lastSent ? "Last sent " + lastSent + "." : "Not sent yet.";
+    if (notifRes.data.briefing_notifications_enabled) {
+      return { id: "briefing", title: "Daily briefing", state: "Working",
+        detail: "Briefing notifications on — every morning at 7:00 AM (India time), at most once a day. " + lastSentText };
+    }
+    let detail = "Briefing notifications are off — turn them on in Settings → Notifications. " + lastSentText;
+    if (!notifRes.data.enabled) detail += " Push notifications are off too.";
+    return { id: "briefing", title: "Daily briefing", state: "Off",
+      detail, action: STATUS_ACTION_NOTIFICATIONS };
+  }
+
+  // (f) Devices, from GET /api/devices. Online means approved and seen
+  // within the last 5 minutes (PRESENCE_OFFLINE_AFTER_MS, Piece 7).
+  function statusDevicesRow(devicesRes) {
+    if (devicesRes.signedOut) return statusSignedOutRow("devices", "Devices", STATUS_ACTION_DEVICES);
+    if (devicesRes.failed || !Array.isArray(devicesRes.data)) {
+      return statusUnknownRow("devices", "Devices", STATUS_ACTION_DEVICES);
+    }
+    const list = devicesRes.data;
+    if (list.length === 0) {
+      return { id: "devices", title: "Devices", state: "Not set up",
+        detail: "No devices paired yet — link a device to run commands on it.",
+        action: STATUS_ACTION_DEVICES };
+    }
+    const now = Date.now();
+    const isOnline = (d) => {
+      if (!d || d.status !== "approved" || !d.last_seen_at) return false;
+      const seen = new Date(d.last_seen_at).getTime();
+      return !Number.isNaN(seen) && (now - seen) <= PRESENCE_OFFLINE_AFTER_MS;
+    };
+    const online = list.filter(isOnline).length;
+    const pending = list.filter((d) => d && d.status !== "approved").length;
+    const offline = list.length - online - pending;
+    let detail = list.length + (list.length === 1 ? " device" : " devices")
+      + " paired · " + online + " online";
+    if (offline > 0) detail += " · " + offline + " offline";
+    if (pending > 0) detail += " · " + pending + " waiting for approval";
+    if (online > 0) {
+      return { id: "devices", title: "Devices", state: "Working", detail };
+    }
+    return { id: "devices", title: "Devices", state: "Needs attention",
+      detail: detail + " — none seen in the last 5 minutes, check the device is awake.",
+      action: STATUS_ACTION_DEVICES };
+  }
+
+  // (g) Browser extension, from GET /api/extension/tokens. Metadata only
+  // (count) — never a token value.
+  function statusExtensionRow(extRes) {
+    if (extRes.signedOut) return statusSignedOutRow("extension", "Browser extension", STATUS_ACTION_EXTENSION);
+    if (extRes.failed || !extRes.data || !Array.isArray(extRes.data.tokens)) {
+      return statusUnknownRow("extension", "Browser extension", STATUS_ACTION_EXTENSION);
+    }
+    const count = extRes.data.tokens.length;
+    if (count > 0) {
+      return { id: "extension", title: "Browser extension", state: "Working",
+        detail: count + (count === 1 ? " extension token" : " extension tokens") + " issued." };
+    }
+    return { id: "extension", title: "Browser extension", state: "Not set up",
+      detail: "No extension token issued yet — generate one to connect the Chrome extension.",
+      action: STATUS_ACTION_EXTENSION };
+  }
+
+  // (h) Benchmarks, from GET /api/benchmarks (Piece 22 summary). A 404
+  // means no run has been recorded yet — "Not set up", not a failure.
+  function statusBenchmarksRow(benchRes) {
+    if (benchRes.signedOut) return statusSignedOutRow("benchmarks", "Benchmarks", STATUS_ACTION_BENCHMARKS);
+    if (benchRes.failed) {
+      if (benchRes.status === 404) {
+        return { id: "benchmarks", title: "Benchmarks", state: "Not set up",
+          detail: "No benchmark run has been recorded yet.", action: STATUS_ACTION_BENCHMARKS };
+      }
+      return statusUnknownRow("benchmarks", "Benchmarks", STATUS_ACTION_BENCHMARKS);
+    }
+    const summary = (benchRes.data && benchRes.data.summary) || {};
+    const accuracy = fmtBenchmarkPct(summary.accuracy_pct);
+    const succeeded = Number.isFinite(summary.succeeded) ? summary.succeeded : null;
+    const total = Number.isFinite(benchRes.data.total_tasks) ? benchRes.data.total_tasks : null;
+    if (accuracy === null || succeeded === null || total === null) {
+      return { id: "benchmarks", title: "Benchmarks", state: "Unknown",
+        detail: "The benchmark endpoint returned no usable summary.", action: STATUS_ACTION_BENCHMARKS };
+    }
+    let runText = "";
+    if (benchRes.data.generated_at) {
+      const d = new Date(benchRes.data.generated_at);
+      if (!Number.isNaN(d.getTime())) {
+        runText = " · run " + d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+      }
+    }
+    if (succeeded === total) {
+      return { id: "benchmarks", title: "Benchmarks", state: "Working",
+        detail: succeeded + "/" + total + " tasks passed · " + accuracy + " accuracy" + runText + "." };
+    }
+    return { id: "benchmarks", title: "Benchmarks", state: "Needs attention",
+      detail: succeeded + "/" + total + " tasks passed · " + accuracy + " accuracy" + runText
+        + " — some tasks failed in the last run.",
+      action: STATUS_ACTION_BENCHMARKS };
+  }
+
+  function renderStatusRows(rows) {
+    if (!statusListEl) return;
+    statusListEl.innerHTML = "";
+    rows.forEach((row) => {
+      const card = document.createElement("div");
+      card.className = "status-row";
+      let html = '<div class="status-row-head"><span class="status-row-title">'
+        + escapeHtml(row.title) + '</span>'
+        + '<span class="badge ' + (STATUS_BADGE_CLASS[row.state] || "badge-grey") + '">'
+        + escapeHtml(row.state) + "</span></div>"
+        + '<p class="status-row-detail">' + escapeHtml(row.detail) + "</p>";
+      if (row.note) {
+        html += '<p class="status-row-note">' + escapeHtml(row.note) + "</p>";
+      }
+      if (row.action) {
+        html += '<button type="button" class="btn-ghost status-row-action">'
+          + escapeHtml(row.action.label) + "</button>";
+      }
+      card.innerHTML = html;
+      const btn = card.querySelector(".status-row-action");
+      if (btn && row.action) {
+        btn.addEventListener("click", () => goToStatusAction(row.action));
+      }
+      statusListEl.appendChild(card);
+    });
+  }
+
+  // Jump to the view (and Settings section) where a status can be fixed.
+  function goToStatusAction(action) {
+    showView(action.view);
+    if (action.section) {
+      setTimeout(() => {
+        const el = document.getElementById(action.section);
+        if (el && el.scrollIntoView) el.scrollIntoView({ behavior: "auto", block: "start" });
+      }, 50);
+    }
+  }
+
+  async function loadStatus() {
+    if (!statusListEl) return;
+    if (!meState.authenticated) {
+      if (statusSummaryEl) statusSummaryEl.textContent = "Sign in to see system status.";
+      statusListEl.innerHTML = '<div class="empty-state">Sign in to see system status — nothing is checked while you\'re signed out.</div>';
+      return;
+    }
+    if (statusSummaryEl) statusSummaryEl.textContent = "Checking…";
+    statusListEl.innerHTML = "";
+    // Each endpoint is fetched independently (Promise.all over
+    // per-endpoint try/catch in fetchStatusJson) — one failure never
+    // blocks the other rows.
+    const [healthRes, keyRes, catalogRes, notifRes, devicesRes, extRes, benchRes] = await Promise.all([
+      fetchStatusJson("/api/health"),
+      fetchStatusJson("/api/auth/key/status"),
+      fetchStatusJson("/api/connectors/catalog"),
+      fetchStatusJson("/api/notifications/status"),
+      fetchStatusJson("/api/devices"),
+      fetchStatusJson("/api/extension/tokens"),
+      fetchStatusJson("/api/benchmarks"),
+    ]);
+    const rows = [
+      statusChatRow(keyRes, healthRes),
+      statusSearchRow(healthRes),
+      statusConnectorsRow(catalogRes),
+      statusNotificationsRow(notifRes),
+      statusBriefingRow(notifRes),
+      statusDevicesRow(devicesRes),
+      statusExtensionRow(extRes),
+      statusBenchmarksRow(benchRes),
+    ];
+    renderStatusRows(rows);
+    const signedOut = [keyRes, catalogRes, notifRes, devicesRes, extRes, benchRes]
+      .some((r) => r.signedOut);
+    if (signedOut) {
+      if (statusSummaryEl) statusSummaryEl.textContent = "Your session expired — sign in again to check the parts that need your account.";
+      return;
+    }
+    if (statusSummaryEl) {
+      const counts = {};
+      rows.forEach((r) => { counts[r.state] = (counts[r.state] || 0) + 1; });
+      const parts = ["Working", "Needs attention", "Off", "Not set up", "Unknown"]
+        .filter((s) => counts[s])
+        .map((s) => counts[s] + " " + s.toLowerCase());
+      statusSummaryEl.textContent = "Checked just now — " + parts.join(" · ") + ".";
+    }
+  }
+
+  if (statusRefreshBtn) statusRefreshBtn.addEventListener("click", loadStatus);
 
   // --- Devices view: paired machines + command relay (Universal Phase 1) ---
   // Backend endpoints in backend/app/api/routes.py: POST /api/devices/

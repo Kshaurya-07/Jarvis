@@ -2109,6 +2109,58 @@ textarea.settings-input {
   padding-top: 10px;
 }
 
+/* --- Piece 23: System Status view --- */
+/* One card per part of Jarvis. Flat cards on black, design tokens only,
+   static — no motion effects, so reduced-motion needs nothing special. */
+.status-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 720px;
+}
+
+.status-row {
+  padding: 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.status-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.status-row-title {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.status-row-detail {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  margin: 0;
+}
+
+.status-row-note {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin: 0;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 6px;
+}
+
+.status-row-action {
+  align-self: flex-start;
+  margin-top: 2px;
+}
+
 /* --- Settings view --- */
 .settings-section {
   margin-bottom: 20px;

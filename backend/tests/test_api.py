@@ -1,5 +1,8 @@
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
+from app.core.config import settings
 from app.services.agent_service import AgentResponse, ToolExecutionRecord
 
 
@@ -12,6 +15,24 @@ def test_health_check(client):
     assert "active_tools" in data
     assert "list_files" in data["active_tools"]
     assert "create_note" in data["active_tools"]
+
+
+@pytest.mark.parametrize(
+    "fallback_model,expected",
+    [
+        ("gemini-3.5-flash-lite", True),
+        ("", False),
+        ("   ", False),
+    ],
+)
+def test_health_gemini_fallback_configured(client, monkeypatch, fallback_model, expected):
+    # Piece 23: /health reports only the boolean — never the model name.
+    monkeypatch.setattr(settings, "GEMINI_FALLBACK_MODEL", fallback_model)
+    response = client.get("/api/health")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["gemini_fallback_configured"] is expected
+    assert "gemini-3.5-flash-lite" not in response.text
 
 
 def test_api_tools_endpoint(client):

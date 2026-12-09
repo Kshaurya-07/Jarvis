@@ -428,6 +428,10 @@ async def health_check() -> HealthResponse:
         status="ok",
         version=__version__,
         gemini_configured=False,  # BYOK: readiness is per-user, see /api/auth/key/status
+        # Boolean only: never expose the fallback model name (or any key).
+        gemini_fallback_configured=bool(
+            settings.GEMINI_FALLBACK_MODEL and settings.GEMINI_FALLBACK_MODEL.strip()
+        ),
         search_configured=search_ready,
         search_provider=settings.SEARCH_PROVIDER,
         platform=sys.platform,

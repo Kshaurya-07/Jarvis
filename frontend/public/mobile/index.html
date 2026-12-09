@@ -76,6 +76,12 @@
             </button>
           </li>
           <li>
+            <button class="sidebar-item" data-view="status" id="nav-status">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+              <span>Status</span>
+            </button>
+          </li>
+          <li>
             <button class="sidebar-item" data-view="settings" id="nav-settings">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
               <span>Settings</span>
@@ -506,11 +512,33 @@
             </div>
           </section>
 
+          <!-- Status view (Piece 23): one honest row per part of Jarvis,
+               each checked live from the server when this view is shown.
+               Every row is rendered by loadStatus() in app.js from real
+               endpoint data — nothing here is hardcoded, and a row whose
+               endpoint fails shows "Unknown — could not check" while the
+               other rows still render. -->
+          <section class="view" id="view-status" data-view="status" aria-label="System Status">
+            <div class="view-content">
+              <div class="view-header">
+                <p class="eyebrow"><span class="eyebrow-num">07</span> &nbsp;·&nbsp; Status</p>
+                <h2 class="view-title">System Status</h2>
+                <p class="view-sub">Every part of Jarvis, checked live from the server just now — nothing here is assumed.</p>
+                <button class="btn-ghost ask-about-btn" data-cmd="What is the system status?">Ask Jarvis about this</button>
+              </div>
+              <div class="view-header-actions">
+                <button id="status-refresh-btn" class="btn-ghost">Refresh</button>
+              </div>
+              <p id="status-summary" class="key-status">Checking…</p>
+              <div id="status-list" class="status-list"></div>
+            </div>
+          </section>
+
           <!-- Settings view: all current settings sections, in order. -->
           <section class="view" id="view-settings" data-view="settings" aria-label="Settings">
             <div class="view-content">
               <div class="view-header">
-                <p class="eyebrow"><span class="eyebrow-num">07</span> &nbsp;·&nbsp; Settings</p>
+                <p class="eyebrow"><span class="eyebrow-num">08</span> &nbsp;·&nbsp; Settings</p>
                 <h2 class="view-title">Settings &amp; Privacy</h2>
                 <p class="view-sub">Your account, key, data and privacy — everything about this Companion.</p>
                 <button class="btn-ghost ask-about-btn" data-cmd="What is the system status?">Ask Jarvis about this</button>
@@ -528,14 +556,14 @@
                 </div>
               </section>
 
-              <section class="settings-section">
+              <section class="settings-section" id="settings-devices-section">
                 <h3>Your devices</h3>
                 <p class="settings-subtext">Laptops and machines linked to this account. Approve each one before it can receive commands.</p>
                 <p id="settings-devices-summary" class="key-status">Checking…</p>
                 <button id="settings-devices-open-btn" class="btn-secondary" style="width:100%; padding:0.5rem; cursor:pointer;">Open Devices</button>
               </section>
 
-              <section class="settings-section">
+              <section class="settings-section" id="settings-key-section">
                 <h3>Your Gemini key</h3>
                 <p class="settings-subtext">Jarvis uses <strong>your own</strong> free Gemini key — there is no shared key and no bill for anyone else. Your key is encrypted on the server and never shown again after saving.</p>
                 <p id="key-status" class="key-status">Checking…</p>
@@ -614,7 +642,7 @@
                 <button id="clear-history-btn" class="btn-secondary">Clear Local Command History</button>
               </section>
 
-              <section class="settings-section">
+              <section class="settings-section" id="settings-notifications-section">
                 <h3>Notifications</h3>
                 <p class="settings-subtext">Jarvis can notify you when a reminder is due. Notifications are opt-in and only for reminders with a clear date and time. A scheduled check runs every 20 minutes, so due reminders can reach you even when Jarvis is closed. Turn notifications off any time to stop them.</p>
                 <p id="notifications-status" class="key-status">Checking…</p>
@@ -635,7 +663,7 @@
                    now connects to the Jarvis cloud (not a local backend).
                    A token is shown once here, then never again; revoking
                    it immediately stops the extension. -->
-              <section class="settings-section">
+              <section class="settings-section" id="settings-extension-section">
                 <h3>Browser extension</h3>
                 <p class="settings-subtext">The Chrome extension now connects to the Jarvis cloud — no local backend needed. To connect it:</p>
                 <ol style="margin: 0 0 10px 18px; font-size: 0.85rem; color: var(--muted);">

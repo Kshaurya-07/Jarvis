@@ -30,11 +30,12 @@ def test_mobile_companion_served(client):
     assert 'id="sidebar"' in html
     assert 'id="menu-btn"' in html
     assert 'id="sidebar-back-btn"' in html
-    for nav_id in ("nav-chat", "nav-ideas", "nav-library", "nav-connectors", "nav-activity", "nav-devices", "nav-settings"):
+    for nav_id in ("nav-chat", "nav-ideas", "nav-library", "nav-connectors", "nav-activity", "nav-devices", "nav-status", "nav-settings"):
         assert f'id="{nav_id}"' in html
-    for view_id in ("view-chat", "view-ideas", "view-library", "view-connectors", "view-activity", "view-devices", "view-settings"):
+    for view_id in ("view-chat", "view-ideas", "view-library", "view-connectors", "view-activity", "view-devices", "view-status", "view-settings"):
         assert f'id="{view_id}"' in html
     # Piece 3 adds the Devices nav item and view (Universal Phase 1).
+    # Piece 23 adds the Status nav item and view.
 
 
 def test_mobile_manifest_served(client):
@@ -57,11 +58,11 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v22: Piece 22 Benchmarks section in the Activity
-    # view — bump on each shell change so the new shell reaches
+    # Caches app shell (v23: Piece 23 System Status view in the Companion
+    # — bump on each shell change so the new shell reaches
     # users instead of the old cached one).
-    assert "jarvis-mobile-v22" in sw_code
-    assert "jarvis-mobile-v21" not in sw_code
+    assert "jarvis-mobile-v23" in sw_code
+    assert "jarvis-mobile-v22" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -1927,8 +1928,10 @@ def test_mobile_companion_piece22_benchmarks_js(client):
     js = res.text
 
     # Fetched exactly once per Activity load, via the shared apiFetch.
+    # (Piece 23 fetches the same endpoint a second time, once per Status
+    # load, through fetchStatusJson — hence the count of 2 below.)
     assert 'apiFetch("/api/benchmarks"' in js
-    assert js.count('"/api/benchmarks"') == 1
+    assert js.count('"/api/benchmarks"') == 2
     assert "loadBenchmarks" in js
     assert "renderBenchmarkChart" in js
     assert "renderBenchmarks" in js
@@ -2038,4 +2041,213 @@ def test_mobile_companion_piece22_benchmarks_fixture_contract(client):
                   "by_time_budget_ms", "budget_ms", "generated_at",
                   "total_tasks", "tool_calls", "duration_ms", "excluded",
                   "notes", "detail", "category"):
+        assert field in js
+
+
+# --- Piece 23: Companion "System Status" view ---
+# A dedicated Status sidebar view (not a section inside Activity) with one
+# honest row per part of Jarvis, each fetched live from its real endpoint.
+# The backend endpoints are built by a parallel worker; these tests assert
+# the frontend is written against their exact contracts and shows honest
+# per-endpoint failure / signed-out states instead of invented statuses.
+
+
+def test_mobile_companion_piece23_status_html(client):
+    """Piece 23: the Status nav item sits after Devices (Settings stays
+    last), the Status view section exists with the ids the loader needs,
+    and the Settings sections the Status rows link to have ids."""
+    res = client.get("/mobile/")
+    assert res.status_code == 200
+    html = res.text
+
+    assert 'id="nav-status"' in html
+    assert 'data-view="status"' in html
+    assert 'id="view-status"' in html
+    assert 'id="status-list"' in html
+    assert 'id="status-summary"' in html
+    assert 'id="status-refresh-btn"' in html
+    # Sidebar order: Status after Devices, before Settings (Settings last).
+    assert html.index('id="nav-devices"') < html.index('id="nav-status"') < html.index('id="nav-settings"')
+    # View order: Status section after Devices, before Settings.
+    assert html.index('id="view-devices"') < html.index('id="view-status"') < html.index('id="view-settings"')
+    # Eyebrow numbering follows the new order (Status 07, Settings 08).
+    status = html.split('id="view-status"')[1].split('id="view-settings"')[0]
+    assert "Status" in status
+    assert "checked live from the server" in status
+    assert '<span class="eyebrow-num">07</span>' in status
+    settings = html.split('id="view-settings"')[1]
+    assert '<span class="eyebrow-num">08</span>' in settings
+    # Jump targets for the Status rows' action buttons.
+    for section_id in ("settings-key-section", "settings-devices-section",
+                       "settings-notifications-section", "settings-extension-section"):
+        assert f'id="{section_id}"' in html
+    # Honest framing: nothing here is assumed.
+    assert "nothing here is assumed" in status
+
+
+def test_mobile_companion_piece23_status_js(client):
+    """Piece 23: the Companion registers the status view, fetches each
+    real endpoint independently when it is shown (plus on Refresh), and
+    derives every row state from the response — never hardcoded."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    # Plumbing: "status" is a real view, loaded on show and on Refresh.
+    assert '"status"' in js
+    assert 'if (name === "status") loadStatus();' in js
+    assert "loadStatus" in js
+    assert "status-refresh-btn" in js
+    assert "statusRefreshBtn" in js
+    assert "statusListEl" in js
+
+    # Every endpoint is fetched exactly once per Status load, through the
+    # per-endpoint fetchStatusJson wrapper (which itself calls apiFetch).
+    assert "async function fetchStatusJson" in js
+    assert "apiFetch(endpoint" in js
+    for endpoint in ("/api/health", "/api/auth/key/status",
+                     "/api/connectors/catalog", "/api/notifications/status",
+                     "/api/devices", "/api/extension/tokens", "/api/benchmarks"):
+        assert f'fetchStatusJson("{endpoint}"' in js
+    assert js.count('"/api/benchmarks"') == 2
+
+    # All five honest states, and the per-endpoint failure wording.
+    for state in ("Working", "Needs attention", "Off", "Not set up", "Unknown"):
+        assert f'"{state}"' in js
+    assert "Unknown — could not check" in js
+    assert "STATUS_UNKNOWN_DETAIL" in js
+    # Signed-out: plain sign-in wording, no fake statuses.
+    assert "Sign in to see system status." in js
+    assert "nothing is checked while you\\'re signed out" in js
+    assert "Sign in to check" in js
+    assert "Your session expired — sign in again" in js
+    # 401 is handled per endpoint (signed-out), not as a generic failure.
+    assert "signedOut" in js
+    assert "resp.status === 401" in js
+
+    # The chat row is honest about what Working means: key configured,
+    # NOT a confirmed live reply.
+    assert "Key configured — send a message to confirm a live reply" in js
+    # The fallback key field is treated as optional (may be absent).
+    assert "gemini_fallback_configured" in js
+    assert "Fallback key: unknown." in js
+
+    # Every contract field the rows read.
+    for field in ("has_key", "valid", "hint", "search_configured",
+                  "search_provider", "missing_scopes", "account_email",
+                  "vapid_configured", "enabled", "subscriptions_count",
+                  "briefing_notifications_enabled", "briefing_last_sent_date",
+                  "last_seen_at", "tokens", "summary.accuracy_pct",
+                  "data.total_tasks"):
+        assert field in js
+
+    # Devices reuse the Piece 7 five-minute staleness rule — no new
+    # threshold invented here.
+    assert "PRESENCE_OFFLINE_AFTER_MS" in js
+    assert "5 * 60 * 1000" in js
+
+    # Action buttons jump to the view / Settings section that can fix it.
+    assert "goToStatusAction" in js
+    assert "settings-key-section" in js
+    assert "settings-notifications-section" in js
+    assert "settings-extension-section" in js
+    assert "Open Settings → Your Gemini key" in js
+    assert "Open Connectors" in js
+    assert "Open Devices" in js
+    # Rows are rendered from data only: no token value is ever rendered
+    # (the extension row shows a count, never a token).
+    assert "extension tokens" in js.lower()
+    assert "never a token value" in js.lower()
+
+
+def test_mobile_companion_piece23_status_css(client):
+    """Piece 23: Status styling uses design tokens only, is static
+    (no animation), and stays fluid on phone widths."""
+    res = client.get("/mobile/style.css")
+    assert res.status_code == 200
+    css = res.text
+
+    for cls in (".status-list", ".status-row", ".status-row-head",
+                ".status-row-title", ".status-row-detail", ".status-row-note",
+                ".status-row-action"):
+        assert cls in css
+    # Tokens only: card background, primary text, secondary detail text.
+    assert "var(--bg-card)" in css.split(".status-row")[1].split("}")[0]
+    assert "var(--text-primary)" in css.split(".status-row-title")[1].split("}")[0]
+    assert "var(--text-secondary)" in css.split(".status-row-detail")[1].split("}")[0]
+    # Radii follow the design system (8px cards), pills only for badges.
+    assert "var(--radius-md)" in css.split(".status-row")[1].split("}")[0]
+    # Static rows: no animation in the Piece 23 status rules.
+    status_css = css.split("/* --- Piece 23")[1].split("/* --- Settings view ---")[0]
+    assert "animation" not in status_css
+    # Fluid width, no fixed pixel width that could overflow a phone.
+    assert "max-width: 720px" in css.split(".status-list")[1].split("}")[0]
+
+
+def test_mobile_companion_piece23_status_fixture_contract(client):
+    """Piece 23: FIXTURE payloads in the exact shapes of the endpoints the
+    Status view reads (labelled as fixtures — NOT real data) are
+    well-formed, and the served JS consumes every field of those
+    contracts. The backend endpoints are built by a parallel worker;
+    this test pins the frontend to the contracts so the two halves
+    agree when they land."""
+    key_fixture = {"has_key": True, "hint": "…fixture-hint",
+                   "created_at": "2026-12-09T00:00:00+00:00", "valid": True}
+    health_fixture = {"status": "ok", "search_configured": True,
+                      "search_provider": "tavily",
+                      "gemini_fallback_configured": False}
+    catalog_fixture = {"connectors": [
+        {"id": "gmail", "name": "Gmail", "category": "Google",
+         "provider": "google", "status": "connected", "description": "",
+         "permission": "", "account_email": "fixture@example.com",
+         "missing_scopes": []},
+        {"id": "calendar", "name": "Google Calendar", "category": "Google",
+         "provider": "google", "status": "available", "description": "",
+         "permission": "", "account_email": "fixture@example.com",
+         "missing_scopes": ["https://www.googleapis.com/auth/calendar.readonly"]},
+    ], "counts": {"total": 2, "connected": 1, "available": 1, "coming_soon": 0}}
+    notif_fixture = {"vapid_configured": True, "enabled": True,
+                     "subscriptions_count": 1,
+                     "briefing_notifications_enabled": False,
+                     "briefing_last_sent_date": None}
+    devices_fixture = [{"device_id": "fixture-device", "name": "Fixture laptop",
+                        "device_type": "laptop", "status": "approved",
+                        "last_seen_at": "2026-12-09T16:00:00+00:00"}]
+    extension_fixture = {"tokens": [{"id": "fixture-token", "name": "Fixture Chrome",
+                                     "hint": "exttok_…fixture",
+                                     "created_at": "2026-12-09T00:00:00+00:00",
+                                     "last_used_at": None}]}
+    bench_fixture = {"suite": "jarvis-agent-benchmarks", "suite_version": 1,
+                     "generated_at": "2026-12-09T15:00:00+05:30", "total_tasks": 2,
+                     "summary": {"accuracy_pct": 50.0, "succeeded": 1,
+                                 "mean_ms": 1000.0, "median_ms": 1000.0,
+                                 "by_time_budget_ms": []}}
+
+    # The fixtures themselves are contract-shaped and internally consistent.
+    assert key_fixture["has_key"] is True
+    assert health_fixture["search_configured"] is True
+    google_items = [c for c in catalog_fixture["connectors"] if c["provider"] == "google"]
+    assert len(google_items) == 2
+    assert sum(1 for c in google_items if c["status"] == "connected") == 1
+    assert catalog_fixture["counts"]["connected"] == 1
+    assert notif_fixture["subscriptions_count"] == 1
+    assert devices_fixture[0]["status"] == "approved"
+    # The extension fixture carries metadata only: no full token value.
+    assert extension_fixture["tokens"][0]["hint"].startswith("exttok_")
+    assert "token" not in extension_fixture["tokens"][0]
+    assert bench_fixture["summary"]["succeeded"] <= bench_fixture["total_tasks"]
+
+    # The served JS reads every contract field the fixtures carry.
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+    for field in ("has_key", "hint", "created_at", "valid",
+                  "search_configured", "search_provider",
+                  "gemini_fallback_configured", "provider", "status",
+                  "missing_scopes", "account_email", "vapid_configured",
+                  "enabled", "subscriptions_count",
+                  "briefing_notifications_enabled", "briefing_last_sent_date",
+                  "device_id", "last_seen_at", "tokens",
+                  "summary.accuracy_pct", "succeeded", "total_tasks",
+                  "generated_at"):
         assert field in js

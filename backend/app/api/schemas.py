@@ -35,6 +35,7 @@ class HealthResponse(BaseModel):
     status: str
     version: str
     gemini_configured: bool
+    gemini_fallback_configured: bool = False
     search_configured: bool = False
     search_provider: str = "tavily"
     platform: str
