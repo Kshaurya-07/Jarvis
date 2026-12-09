@@ -44,6 +44,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const refreshActionsBtn = document.getElementById("refresh-actions-btn");
   const actionsList = document.getElementById("actions-list");
   const pendingConfirmationsList = document.getElementById("pending-confirmations-list");
+  const benchmarksContent = document.getElementById("benchmarks-content");
 
   // Ideas view
   const ideasList = document.getElementById("ideas-list");
@@ -3737,6 +3738,7 @@ document.addEventListener("DOMContentLoaded", () => {
   async function loadActivity() {
     loadPendingConfirmationsActivity();
     loadRecentActions();
+    loadBenchmarks();
   }
 
   async function loadPendingConfirmationsActivity() {
@@ -3846,6 +3848,158 @@ document.addEventListener("DOMContentLoaded", () => {
         ? "Sign in to see your recent actions"
         : "Couldn't load recent actions — please try again.";
       actionsList.innerHTML = `<div class="actions-empty">${escapeHtml(msg)}</div>`;
+    }
+  }
+
+  // --- Piece 22: real agent benchmarks (GET /api/benchmarks) ---
+  // Every number shown comes from the endpoint response — nothing is
+  // hardcoded. If the endpoint fails, returns nothing usable, or the user
+  // is signed out, an honest empty/error state is shown instead of a chart.
+  // The chart is static inline SVG (no animation, no external library).
+  const BENCHMARKS_UNAVAILABLE = "Benchmarks are not available right now.";
+
+  function fmtBenchmarkMs(ms) {
+    if (!Number.isFinite(ms)) return null;
+    if (ms >= 1000) return (ms / 1000).toFixed(1).replace(/\.0$/, "") + " s";
+    return Math.round(ms) + " ms";
+  }
+
+  function fmtBenchmarkPct(pct) {
+    if (!Number.isFinite(pct)) return null;
+    return (Math.round(pct * 10) / 10) + "%";
+  }
+
+  function fmtBenchmarkBudget(ms) {
+    if (!Number.isFinite(ms)) return "";
+    if (ms >= 1000) return (ms / 1000).toFixed(1).replace(/\.0$/, "") + "s";
+    return Math.round(ms) + "ms";
+  }
+
+  // Step chart of accuracy_pct (0–100%) vs time budget (log scale, ms).
+  // A step is the honest shape here: the accuracy measured at budget B is
+  // what the agent achieves when allowed up to B per task. Returns an SVG
+  // string, or "" when there are no usable budget points.
+  function renderBenchmarkChart(points) {
+    const usable = (Array.isArray(points) ? points : [])
+      .filter((p) => p && Number.isFinite(p.budget_ms) && p.budget_ms > 0 && Number.isFinite(p.accuracy_pct))
+      .map((p) => ({ budget_ms: p.budget_ms, accuracy_pct: Math.max(0, Math.min(100, p.accuracy_pct)) }))
+      .sort((a, b) => a.budget_ms - b.budget_ms);
+    if (usable.length === 0) return "";
+    const W = 320, H = 190, PL = 36, PR = 10, PT = 12, PB = 30;
+    const plotW = W - PL - PR, plotH = H - PT - PB;
+    const minLog = Math.log10(usable[0].budget_ms);
+    const maxLog = Math.log10(usable[usable.length - 1].budget_ms);
+    const logSpan = Math.max(maxLog - minLog, 0.0001);
+    const x = (b) => PL + ((Math.log10(b) - minLog) / logSpan) * plotW;
+    const y = (a) => PT + (1 - a / 100) * plotH;
+    let grid = "";
+    [0, 25, 50, 75, 100].forEach((v) => {
+      grid += `<line x1="${PL}" y1="${y(v)}" x2="${W - PR}" y2="${y(v)}" class="benchmark-grid-line"/>` +
+        `<text x="${PL - 5}" y="${y(v) + 3}" class="benchmark-axis-label" text-anchor="end">${v}%</text>`;
+    });
+    let stepPath = "";
+    let dots = "";
+    let labels = "";
+    usable.forEach((p, i) => {
+      const px = x(p.budget_ms), py = y(p.accuracy_pct);
+      if (i === 0) {
+        stepPath += `M ${px.toFixed(1)} ${py.toFixed(1)}`;
+      } else {
+        // Step: hold the previous accuracy until this budget, then rise.
+        const prevY = y(usable[i - 1].accuracy_pct);
+        stepPath += ` L ${px.toFixed(1)} ${prevY.toFixed(1)} L ${px.toFixed(1)} ${py.toFixed(1)}`;
+      }
+      dots += `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="3.5" class="benchmark-chart-dot"/>`;
+      labels += `<text x="${px.toFixed(1)}" y="${H - 10}" class="benchmark-axis-label" text-anchor="middle">${escapeHtml(fmtBenchmarkBudget(p.budget_ms))}</text>`;
+    });
+    return `<svg class="benchmark-chart" viewBox="0 0 ${W} ${H}" role="img" ` +
+      `aria-label="Accuracy versus time budget chart: accuracy rises with the time allowed per task.">` +
+      grid +
+      `<path d="${stepPath}" class="benchmark-chart-line" fill="none"/>` +
+      dots + labels +
+      `</svg>`;
+  }
+
+  function renderBenchmarks(data) {
+    const summary = (data && data.summary) || {};
+    const accuracy = fmtBenchmarkPct(summary.accuracy_pct);
+    const succeeded = Number.isFinite(summary.succeeded) ? summary.succeeded : null;
+    const total = Number.isFinite(data.total_tasks) ? data.total_tasks : null;
+    // Core numbers missing entirely: do not invent a chart or stats.
+    if (accuracy === null || succeeded === null || total === null) {
+      benchmarksContent.innerHTML = `<div class="actions-empty">${BENCHMARKS_UNAVAILABLE}</div>`;
+      return;
+    }
+    const mean = fmtBenchmarkMs(summary.mean_ms);
+    const median = fmtBenchmarkMs(summary.median_ms);
+    let generated = null;
+    if (data.generated_at) {
+      const d = new Date(data.generated_at);
+      if (!Number.isNaN(d.getTime())) generated = d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+    }
+    const chartSvg = renderBenchmarkChart(summary.by_time_budget_ms);
+    let statsHtml = `<div class="benchmark-stats">` +
+      `<div class="benchmark-stat"><span class="benchmark-stat-value">${escapeHtml(accuracy)}</span><span class="benchmark-stat-label">Accuracy</span></div>` +
+      `<div class="benchmark-stat"><span class="benchmark-stat-value">${succeeded} / ${total}</span><span class="benchmark-stat-label">Tasks succeeded</span></div>`;
+    if (mean !== null) statsHtml += `<div class="benchmark-stat"><span class="benchmark-stat-value">${escapeHtml(mean)}</span><span class="benchmark-stat-label">Mean turn time</span></div>`;
+    if (median !== null) statsHtml += `<div class="benchmark-stat"><span class="benchmark-stat-value">${escapeHtml(median)}</span><span class="benchmark-stat-label">Median turn time</span></div>`;
+    statsHtml += `</div>`;
+    let metaHtml = "";
+    if (generated !== null) metaHtml += `<p class="benchmark-meta">Benchmark run: ${escapeHtml(generated)} · ${total} task${total === 1 ? "" : "s"}</p>`;
+    else metaHtml += `<p class="benchmark-meta">${total} task${total === 1 ? "" : "s"} in this run</p>`;
+    const chartHtml = chartSvg
+      ? `<div class="benchmark-chart-wrap">${chartSvg}<p class="benchmark-chart-caption">Accuracy vs time budget per task</p></div>`
+      : `<div class="actions-empty">No time-budget curve in this run.</div>`;
+    let tasksHtml = "";
+    if (Array.isArray(data.tasks) && data.tasks.length > 0) {
+      tasksHtml = `<h4 class="benchmark-subhead">Tasks</h4><div class="benchmark-tasks">` +
+        data.tasks.map((t) => {
+          const dur = fmtBenchmarkMs(t.duration_ms);
+          const calls = Number.isFinite(t.tool_calls) ? t.tool_calls : null;
+          return `<div class="benchmark-task">` +
+            `<div class="benchmark-task-head"><span class="benchmark-task-name">${escapeHtml(t.name || t.id || "Unnamed task")}</span>` +
+            `<span class="action-status ${t.success ? "success" : "failure"}">${t.success ? "Passed" : "Failed"}</span></div>` +
+            `<div class="benchmark-task-meta">${escapeHtml(t.category || "")}` +
+            (dur !== null ? ` · ${escapeHtml(dur)}` : "") +
+            (calls !== null ? ` · ${calls} tool call${calls === 1 ? "" : "s"}` : "") + `</div>` +
+            (t.detail ? `<div class="benchmark-task-detail">${escapeHtml(t.detail)}</div>` : "") +
+            `</div>`;
+        }).join("") + `</div>`;
+    }
+    let excludedHtml = "";
+    if (Array.isArray(data.excluded) && data.excluded.length > 0) {
+      excludedHtml = `<h4 class="benchmark-subhead">Excluded from this run</h4><ul class="benchmark-excluded">` +
+        data.excluded.map((e) => `<li><span class="benchmark-excluded-id">${escapeHtml(e.id || "")}</span> — ${escapeHtml(e.reason || "No reason given")}</li>`).join("") +
+        `</ul>`;
+    }
+    const notesHtml = (typeof data.notes === "string" && data.notes.trim())
+      ? `<p class="benchmark-notes">${escapeHtml(data.notes)}</p>` : "";
+    benchmarksContent.innerHTML =
+      `<div class="benchmark-card">${statsHtml}${metaHtml}${chartHtml}${tasksHtml}${excludedHtml}${notesHtml}</div>`;
+  }
+
+  async function loadBenchmarks() {
+    if (!benchmarksContent) return;
+    if (!meState.authenticated) {
+      benchmarksContent.innerHTML = '<div class="actions-empty">Sign in to see benchmarks.</div>';
+      return;
+    }
+    benchmarksContent.innerHTML = '<div class="actions-empty">Loading benchmarks…</div>';
+    try {
+      const resp = await apiFetch("/api/benchmarks", { cache: "no-store" });
+      if (resp.status === 401) {
+        benchmarksContent.innerHTML = '<div class="actions-empty">Sign in to see benchmarks.</div>';
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const data = await resp.json();
+      if (!data || typeof data !== "object" || !data.summary || typeof data.summary !== "object") {
+        benchmarksContent.innerHTML = `<div class="actions-empty">${BENCHMARKS_UNAVAILABLE}</div>`;
+        return;
+      }
+      renderBenchmarks(data);
+    } catch (e) {
+      benchmarksContent.innerHTML = '<div class="actions-empty">Benchmarks are not available right now — please try again.</div>';
     }
   }
 

@@ -1,0 +1,249 @@
+{
+  "suite": "jarvis-agent-benchmarks",
+  "suite_version": 1,
+  "generated_at": "2026-12-09T16:01:57.955109+00:00",
+  "total_tasks": 14,
+  "tasks": [
+    {
+      "id": "create-note",
+      "name": "Create a note",
+      "category": "notes",
+      "success": true,
+      "duration_ms": 127,
+      "tool_calls": 1,
+      "detail": "note stored with the exact title and content"
+    },
+    {
+      "id": "search-notes",
+      "name": "Search notes",
+      "category": "notes",
+      "success": true,
+      "duration_ms": 92,
+      "tool_calls": 1,
+      "detail": "search found the Benchmark Note file"
+    },
+    {
+      "id": "create-reminder",
+      "name": "Create a reminder",
+      "category": "reminders",
+      "success": true,
+      "duration_ms": 98,
+      "tool_calls": 1,
+      "detail": "reminder stored with title and parsed due time"
+    },
+    {
+      "id": "list-reminders",
+      "name": "List reminders",
+      "category": "reminders",
+      "success": true,
+      "duration_ms": 95,
+      "tool_calls": 1,
+      "detail": "list showed the Benchmark Reminder"
+    },
+    {
+      "id": "daily-briefing",
+      "name": "Get the daily briefing",
+      "category": "briefing",
+      "success": true,
+      "duration_ms": 98,
+      "tool_calls": 1,
+      "detail": "briefing listed 1 reminder(s) and 1 note(s)"
+    },
+    {
+      "id": "complete-reminder",
+      "name": "Complete a reminder",
+      "category": "reminders",
+      "success": true,
+      "duration_ms": 97,
+      "tool_calls": 1,
+      "detail": "reminder marked completed in the store"
+    },
+    {
+      "id": "remember-item",
+      "name": "Remember an item",
+      "category": "memory",
+      "success": true,
+      "duration_ms": 93,
+      "tool_calls": 1,
+      "detail": "memory stored under key 'benchmark_topic'"
+    },
+    {
+      "id": "list-memories",
+      "name": "List memories",
+      "category": "memory",
+      "success": true,
+      "duration_ms": 92,
+      "tool_calls": 1,
+      "detail": "list showed the 'benchmark_topic' memory"
+    },
+    {
+      "id": "forget-item",
+      "name": "Forget an item",
+      "category": "memory",
+      "success": true,
+      "duration_ms": 91,
+      "tool_calls": 1,
+      "detail": "memory 'benchmark_topic' is gone from the store"
+    },
+    {
+      "id": "web-search",
+      "name": "Web search (mocked)",
+      "category": "search",
+      "success": true,
+      "duration_ms": 90,
+      "tool_calls": 1,
+      "detail": "mocked search returned the 2 canned results"
+    },
+    {
+      "id": "list-files",
+      "name": "List files",
+      "category": "files",
+      "success": true,
+      "duration_ms": 91,
+      "tool_calls": 1,
+      "detail": "list showed the seeded benchmark-readme.txt"
+    },
+    {
+      "id": "read-text-file",
+      "name": "Read a text file",
+      "category": "files",
+      "success": true,
+      "duration_ms": 91,
+      "tool_calls": 1,
+      "detail": "file read back with the exact seeded content"
+    },
+    {
+      "id": "delete-reminder",
+      "name": "Delete a reminder",
+      "category": "reminders",
+      "success": true,
+      "duration_ms": 90,
+      "tool_calls": 2,
+      "detail": "delete staged and a confirmation was requested; reminder deleted after explicit confirmation via /api/confirm"
+    },
+    {
+      "id": "greeting",
+      "name": "Greeting (fast path)",
+      "category": "chat",
+      "success": true,
+      "duration_ms": 88,
+      "tool_calls": 0,
+      "detail": "fast-path reply with no tools"
+    }
+  ],
+  "summary": {
+    "accuracy_pct": 100.0,
+    "succeeded": 14,
+    "mean_ms": 95.21,
+    "median_ms": 92.0,
+    "by_time_budget_ms": [
+      {
+        "budget_ms": 100,
+        "accuracy_pct": 92.86
+      },
+      {
+        "budget_ms": 125,
+        "accuracy_pct": 92.86
+      },
+      {
+        "budget_ms": 150,
+        "accuracy_pct": 100.0
+      },
+      {
+        "budget_ms": 200,
+        "accuracy_pct": 100.0
+      }
+    ]
+  },
+  "excluded": [
+    {
+      "id": "list_gmail_messages",
+      "reason": "Needs a real Google account connected via OAuth."
+    },
+    {
+      "id": "summarize_gmail_messages",
+      "reason": "Needs a real Google account connected via OAuth."
+    },
+    {
+      "id": "list_calendar_events",
+      "reason": "Needs a real Google Calendar connected via OAuth."
+    },
+    {
+      "id": "summarize_calendar_events",
+      "reason": "Needs a real Google Calendar connected via OAuth."
+    },
+    {
+      "id": "list_drive_files",
+      "reason": "Needs real Google Workspace OAuth tokens."
+    },
+    {
+      "id": "read_google_doc",
+      "reason": "Needs real Google Workspace OAuth tokens."
+    },
+    {
+      "id": "read_google_sheet",
+      "reason": "Needs real Google Workspace OAuth tokens."
+    },
+    {
+      "id": "read_google_slides",
+      "reason": "Needs real Google Workspace OAuth tokens."
+    },
+    {
+      "id": "list_google_contacts",
+      "reason": "Needs real Google Workspace OAuth tokens."
+    },
+    {
+      "id": "list_google_tasks",
+      "reason": "Needs real Google Workspace OAuth tokens."
+    },
+    {
+      "id": "list_google_forms",
+      "reason": "Needs real Google Workspace OAuth tokens."
+    },
+    {
+      "id": "send_device_command",
+      "reason": "Needs a real paired device / bridge to receive the command."
+    },
+    {
+      "id": "get_device_live_status",
+      "reason": "Needs a real paired device reporting live status."
+    },
+    {
+      "id": "capture_screenshot",
+      "reason": "Needs the user's real laptop display plus explicit confirmation."
+    },
+    {
+      "id": "analyze_screenshot",
+      "reason": "Needs a real screenshot, explicit confirmation, and Gemini vision."
+    },
+    {
+      "id": "open_application",
+      "reason": "Needs the user's real Windows laptop plus explicit confirmation."
+    },
+    {
+      "id": "get_battery_status",
+      "reason": "Reads the host machine's hardware; in the harness that would be the test VM, not the user's laptop."
+    },
+    {
+      "id": "get_storage_status",
+      "reason": "Reads the host machine's hardware; in the harness that would be the test VM, not the user's laptop."
+    },
+    {
+      "id": "get_memory_status",
+      "reason": "Reads the host machine's hardware; in the harness that would be the test VM, not the user's laptop."
+    },
+    {
+      "id": "browser_navigate",
+      "reason": "Needs a real browser session on a user-approved domain."
+    },
+    {
+      "id": "browser_read_page",
+      "reason": "Needs a real browser session on a user-approved domain."
+    },
+    {
+      "id": "browser_fill_field",
+      "reason": "Needs a real browser session on a user-approved domain."
+    }
+  ],
+  "notes": "measured in the pytest harness (TestClient, scripted model); measures tool execution + turn latency, NOT the model's ability to choose the right tool (that needs a real Gemini key)."
+}

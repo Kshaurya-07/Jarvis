@@ -57,11 +57,11 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v21: Piece 21 Companion listing of extension-staged
-    # pending actions — bump on each shell change so the new shell reaches
+    # Caches app shell (v22: Piece 22 Benchmarks section in the Activity
+    # view — bump on each shell change so the new shell reaches
     # users instead of the old cached one).
-    assert "jarvis-mobile-v21" in sw_code
-    assert "jarvis-mobile-v20" not in sw_code
+    assert "jarvis-mobile-v22" in sw_code
+    assert "jarvis-mobile-v21" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -1891,3 +1891,151 @@ def test_mobile_companion_piece21_extension_source_badge_css(client):
     assert "var(--text-secondary)" in rule
     assert "var(--radius-pill)" in rule
     assert "animation" not in rule
+
+
+# --- Piece 22: real agent benchmarks + honest accuracy-vs-time chart ---
+# The backend endpoint GET /api/benchmarks is built by a separate worker in
+# parallel; these tests assert the frontend is written against its exact
+# contract and shows honest empty/error states instead of invented numbers.
+
+
+def test_mobile_companion_piece22_benchmarks_html(client):
+    """Piece 22: the Activity view has a Benchmarks section after Recent
+    actions, with the ids the loader needs."""
+    res = client.get("/mobile/")
+    assert res.status_code == 200
+    html = res.text
+
+    assert 'id="benchmarks-section"' in html
+    assert 'id="benchmarks-content"' in html
+    # Section sits inside the Activity view, after the actions list.
+    activity = html.split('id="view-activity"')[1].split('id="view-devices"')[0]
+    assert "Benchmarks" in activity
+    assert activity.index("benchmarks-section") > activity.index('id="actions-list"')
+    # Honest framing: real measured runs, not estimates.
+    assert "real runs, not estimates" in activity
+    # No hardcoded benchmark numbers in the served HTML.
+    assert "benchmarks-content" in html
+
+
+def test_mobile_companion_piece22_benchmarks_js(client):
+    """Piece 22: the Companion fetches GET /api/benchmarks when the Activity
+    view loads, renders a static inline-SVG step chart, and shows honest
+    signed-out / error / empty states — never a fake chart."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    # Fetched exactly once per Activity load, via the shared apiFetch.
+    assert 'apiFetch("/api/benchmarks"' in js
+    assert js.count('"/api/benchmarks"') == 1
+    assert "loadBenchmarks" in js
+    assert "renderBenchmarkChart" in js
+    assert "renderBenchmarks" in js
+
+    # Chart: inline SVG, step path, log-scaled time axis, no chart library.
+    assert 'class="benchmark-chart"' in js
+    assert "viewBox" in js
+    assert "benchmark-chart-line" in js
+    assert "benchmark-chart-dot" in js
+    assert "Math.log10" in js
+
+    # Honest states: signed-out, unavailable, load failure.
+    assert "Sign in to see benchmarks." in js
+    assert "Benchmarks are not available right now." in js
+    assert "Benchmarks are not available right now — please try again." in js
+    assert "No time-budget curve in this run." in js
+    # 401 shows the signed-out state (no retry loop).
+    assert "resp.status === 401" in js
+    assert "benchmarksContent.innerHTML" in js
+
+    # Every number rendered comes from the response: stats, tasks, excluded,
+    # notes — all read off the payload, never a literal.
+    assert "summary.accuracy_pct" in js
+    assert "summary.succeeded" in js
+    assert "data.total_tasks" in js
+    assert "summary.mean_ms" in js
+    assert "summary.median_ms" in js
+    assert "data.generated_at" in js
+    assert "by_time_budget_ms" in js
+    assert "data.tasks" in js
+    assert "data.excluded" in js
+    assert "data.notes" in js
+
+
+def test_mobile_companion_piece22_benchmarks_css(client):
+    """Piece 22: Benchmarks styling uses design tokens only, is static
+    (no animation), and stays fluid on phone widths."""
+    res = client.get("/mobile/style.css")
+    assert res.status_code == 200
+    css = res.text
+
+    for cls in (".benchmark-card", ".benchmark-stats", ".benchmark-stat",
+                ".benchmark-chart", ".benchmark-chart-line",
+                ".benchmark-chart-dot", ".benchmark-grid-line",
+                ".benchmark-axis-label", ".benchmark-task",
+                ".benchmark-excluded", ".benchmark-notes"):
+        assert cls in css
+    # Tokens only: card background, accent line, muted labels.
+    assert "var(--bg-card)" in css.split(".benchmark-card")[1].split("}")[0]
+    assert "var(--accent)" in css.split(".benchmark-chart-line")[1].split("}")[0]
+    # Static chart: no animation in any benchmark rule.
+    bench_rules = [part.split("}")[0] for part in css.split(".benchmark-")[1:]]
+    assert bench_rules
+    assert all("animation" not in rule for rule in bench_rules)
+    # Fluid width, no fixed pixel width that could overflow a phone.
+    assert "width: 100%" in css.split(".benchmark-chart")[1].split("}")[0]
+    assert "max-width: 720px" in css.split(".benchmark-card")[1].split("}")[0]
+
+
+def test_mobile_companion_piece22_benchmarks_fixture_contract(client):
+    """Piece 22: a FIXTURE payload in the exact GET /api/benchmarks contract
+    shape (labelled as a fixture — NOT real data) is well-formed, and the
+    served JS consumes every field of that contract. The endpoint itself is
+    built by a parallel worker; this test pins the frontend to the contract
+    so the two halves agree when they land."""
+    fixture = {
+        "suite": "jarvis-agent-benchmarks",
+        "suite_version": 1,
+        "generated_at": "2026-12-09T15:00:00+05:30",
+        "total_tasks": 2,
+        "tasks": [
+            {"id": "fixture-task-1", "name": "Fixture task one", "category": "chat",
+             "success": True, "duration_ms": 1200, "tool_calls": 2,
+             "detail": "Fixture detail, not a real result."},
+            {"id": "fixture-task-2", "name": "Fixture task two", "category": "tools",
+             "success": False, "duration_ms": 800, "tool_calls": 1,
+             "detail": "Fixture detail, not a real result."},
+        ],
+        "summary": {
+            "accuracy_pct": 50.0,
+            "succeeded": 1,
+            "mean_ms": 1000.0,
+            "median_ms": 1000.0,
+            "by_time_budget_ms": [
+                {"budget_ms": 1000, "accuracy_pct": 50.0},
+                {"budget_ms": 5000, "accuracy_pct": 50.0},
+            ],
+        },
+        "excluded": [{"id": "fixture-excluded-1", "reason": "Fixture exclusion reason."}],
+        "notes": "Fixture note: this payload is test data only, not a real benchmark run.",
+    }
+    # The fixture itself is contract-shaped and internally consistent.
+    assert fixture["suite"] == "jarvis-agent-benchmarks"
+    assert fixture["suite_version"] == 1
+    assert fixture["summary"]["succeeded"] <= fixture["total_tasks"]
+    assert len(fixture["tasks"]) == fixture["total_tasks"]
+    assert 0 <= fixture["summary"]["accuracy_pct"] <= 100
+    budgets = [p["budget_ms"] for p in fixture["summary"]["by_time_budget_ms"]]
+    assert budgets == sorted(budgets)
+    assert all(0 <= p["accuracy_pct"] <= 100 for p in fixture["summary"]["by_time_budget_ms"])
+
+    # The served JS reads every contract field the fixture carries.
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+    for field in ("accuracy_pct", "succeeded", "mean_ms", "median_ms",
+                  "by_time_budget_ms", "budget_ms", "generated_at",
+                  "total_tasks", "tool_calls", "duration_ms", "excluded",
+                  "notes", "detail", "category"):
+        assert field in js

@@ -1957,6 +1957,158 @@ textarea.settings-input {
   margin-bottom: 14px;
 }
 
+/* --- Piece 22: Benchmarks (Activity view) ---
+   Static SVG chart, design tokens only, no animation. The card is fluid
+   (max-width matches the actions list) so it never overflows phone widths. */
+.benchmark-card {
+  padding: 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  max-width: 720px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.benchmark-stats {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.benchmark-stat {
+  padding: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.benchmark-stat-value {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+}
+
+.benchmark-stat-label {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.benchmark-meta {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.benchmark-chart-wrap {
+  width: 100%;
+}
+
+.benchmark-chart {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.benchmark-chart-line {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.benchmark-chart-dot {
+  fill: var(--accent);
+}
+
+.benchmark-grid-line {
+  stroke: var(--border-subtle);
+  stroke-width: 1;
+}
+
+.benchmark-axis-label {
+  fill: var(--text-secondary);
+  font-size: 9px;
+  font-family: var(--font-mono);
+}
+
+.benchmark-chart-caption {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  text-align: center;
+  margin-top: 4px;
+}
+
+.benchmark-subhead {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.benchmark-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.benchmark-task {
+  padding: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.benchmark-task-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.benchmark-task-name {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.benchmark-task-meta {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+}
+
+.benchmark-task-detail {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.benchmark-excluded {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.benchmark-excluded-id {
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+}
+
+.benchmark-notes {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 10px;
+}
+
 /* --- Settings view --- */
 .settings-section {
   margin-bottom: 20px;

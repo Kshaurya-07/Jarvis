@@ -2,6 +2,7 @@ import datetime
 import json
 import sys
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
@@ -635,6 +636,30 @@ async def list_tools(user: UserIdentity = Depends(require_user)) -> List[ToolInf
         )
         for t in tool_registry.get_all_tools()
     ]
+
+
+@router.get("/benchmarks", tags=["Benchmarks"])
+async def get_benchmarks(user: UserIdentity = Depends(require_user)):
+    """Serve the recorded Piece 22 agent-benchmark results.
+
+    The numbers are recorded by the pytest benchmark runner
+    (``backend/tests/test_agent_benchmarks.py``) and committed as
+    ``backend/benchmarks/results.json``. This endpoint reads that file
+    and returns its content as-is — nothing is recomputed per request.
+    """
+    results_path = Path(__file__).resolve().parents[2] / "benchmarks" / "results.json"
+    if not results_path.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Benchmark results have not been recorded yet.",
+        )
+    try:
+        return json.loads(results_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Recorded benchmark results are not valid JSON.",
+        )
 
 
 @router.get("/actions", response_model=List[ActionLogEntry], tags=["Audit"])

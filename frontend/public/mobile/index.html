@@ -399,6 +399,19 @@
               <div id="actions-list" class="actions-list">
                 <div class="actions-empty">No recent actions logged yet.</div>
               </div>
+
+              <!-- Piece 22: real agent benchmarks — measured accuracy vs time.
+                   Every number here comes from GET /api/benchmarks at load
+                   time; nothing is hardcoded. If the endpoint is down or
+                   returns nothing usable, the honest empty state below is
+                   shown instead of a chart. -->
+              <h3 class="view-group-title">Benchmarks</h3>
+              <p class="drawer-desc">Measured accuracy of the agent on a fixed task suite — real runs, not estimates. The chart shows how accuracy changes with the time budget allowed per task.</p>
+              <div id="benchmarks-section">
+                <div id="benchmarks-content">
+                  <div class="actions-empty">Loading benchmarks…</div>
+                </div>
+              </div>
             </div>
           </section>
 
