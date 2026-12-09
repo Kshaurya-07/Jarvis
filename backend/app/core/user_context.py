@@ -104,6 +104,9 @@ class UserPaths:
     backups_dir: Path
     reminders_file: Path
     memories_file: Path
+    # Piece 27: per-user quick-action shortcuts (file backend only;
+    # Postgres uses jarvis_shortcuts).
+    shortcuts_file: Path
     action_log_file: Path
     chat_history_file: Path
     gemini_key_file: Path
@@ -135,6 +138,7 @@ def user_paths(user: Optional[UserIdentity] = None) -> UserPaths:
             backups_dir=settings.BACKUPS_DIR,
             reminders_file=settings.REMINDERS_FILE,
             memories_file=settings.MEMORIES_FILE,
+            shortcuts_file=settings.SHORTCUTS_FILE,
             action_log_file=settings.ACTION_LOG_FILE,
             chat_history_file=settings.DATA_DIR / "chat_history.jsonl",
             gemini_key_file=settings.DATA_DIR / "gemini_key.enc",
@@ -155,6 +159,7 @@ def user_paths(user: Optional[UserIdentity] = None) -> UserPaths:
         backups_dir=settings.BACKUPS_DIR / "users" / ns,
         reminders_file=data_dir / "reminders.json",
         memories_file=data_dir / "memories.json",
+        shortcuts_file=data_dir / "shortcuts.json",
         action_log_file=settings.DATA_DIR / "users" / ns / "actions.jsonl",
         chat_history_file=data_dir / "chat_history.jsonl",
         gemini_key_file=data_dir / "gemini_key.enc",

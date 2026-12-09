@@ -79,6 +79,17 @@ ALTER TABLE jarvis_reminders ADD COLUMN IF NOT EXISTS due_at TIMESTAMPTZ;
 -- Existing rows get the one-time default, so old reminders are unchanged.
 ALTER TABLE jarvis_reminders ADD COLUMN IF NOT EXISTS recurrence TEXT NOT NULL DEFAULT 'none';
 ALTER TABLE jarvis_reminders ADD COLUMN IF NOT EXISTS recurrence_days JSONB NOT NULL DEFAULT '[]'::jsonb;
+-- Piece 27: per-user quick-action shortcuts (short label + full prompt).
+-- Same shape as reminders: TEXT id (sc_<hex>), scoped by user_ns, cap of
+-- 20 per user enforced in the store, not in SQL.
+CREATE TABLE IF NOT EXISTS jarvis_shortcuts (
+    id TEXT PRIMARY KEY,
+    user_ns TEXT NOT NULL REFERENCES jarvis_users(user_ns) ON DELETE CASCADE,
+    label TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_shortcuts_user_created ON jarvis_shortcuts (user_ns, created_at);
 CREATE TABLE IF NOT EXISTS jarvis_user_keys (
     user_ns TEXT PRIMARY KEY REFERENCES jarvis_users(user_ns) ON DELETE CASCADE,
     encrypted_key BYTEA NOT NULL,
@@ -298,6 +309,7 @@ def _paths_for(user):
         backups_dir=settings.BACKUPS_DIR / "users" / user,
         reminders_file=data_dir / "reminders.json",
         memories_file=data_dir / "memories.json",
+        shortcuts_file=data_dir / "shortcuts.json",
         action_log_file=settings.DATA_DIR / "users" / user / "actions.jsonl",
         chat_history_file=data_dir / "chat_history.jsonl",
         gemini_key_file=data_dir / "gemini_key.enc",
@@ -408,6 +420,19 @@ class UserStore:
         raise NotImplementedError
 
     def get_reminder(self, user: UserIdentity, reminder_id: str) -> Optional[Dict[str, Any]]:
+        raise NotImplementedError
+
+    # -- Piece 27: quick-action shortcuts (label + full prompt) --
+    # Same per-user pattern as reminders: JSON list in file mode,
+    # jarvis_shortcuts in Postgres mode. Cap of 20 per user, enforced in
+    # add_shortcut (ValueError with the cap message).
+    def list_shortcuts(self, user: UserIdentity) -> List[Dict[str, Any]]:
+        raise NotImplementedError
+
+    def add_shortcut(self, user: UserIdentity, label: str, prompt: str) -> Dict[str, Any]:
+        raise NotImplementedError
+
+    def delete_shortcut(self, user: UserIdentity, shortcut_id: str) -> bool:
         raise NotImplementedError
 
     # -- BYOK key (encrypted bytes + public hint) --
@@ -680,6 +705,11 @@ class FileUserStore(UserStore):
 
         return RemindersStorage(file_path=user_paths(user).reminders_file)
 
+    def _shortcuts_storage(self, user):
+        from app.tools.shortcuts_tools import ShortcutsStorage
+
+        return ShortcutsStorage(file_path=user_paths(user).shortcuts_file)
+
     def list_memories(self, user):
         return [m.model_dump() for m in self._mem_storage(user).list_all()]
 
@@ -720,6 +750,16 @@ class FileUserStore(UserStore):
     def get_reminder(self, user, reminder_id):
         r = self._rem_storage(user).get_by_id(reminder_id)
         return r.model_dump() if r else None
+
+    # Piece 27: shortcuts (file backend — one JSON list per user)
+    def list_shortcuts(self, user):
+        return [s.model_dump() for s in self._shortcuts_storage(user).list_all()]
+
+    def add_shortcut(self, user, label, prompt):
+        return self._shortcuts_storage(user).add(label=label, prompt=prompt).model_dump()
+
+    def delete_shortcut(self, user, shortcut_id):
+        return self._shortcuts_storage(user).delete(shortcut_id)
 
     # BYOK key
     def save_key(self, user, encrypted, hint):
@@ -1206,7 +1246,7 @@ class FileUserStore(UserStore):
 
     def clear_all_user_data(self, user):
         paths = _paths_for(user)
-        counts = {"notes": 0, "reminders": 0, "memories": 0, "screenshots": 0, "chat": 0}
+        counts = {"notes": 0, "reminders": 0, "memories": 0, "screenshots": 0, "chat": 0, "shortcuts": 0}
         if paths.notes_dir.exists():
             for fp in list(paths.notes_dir.glob("*.md")):
                 try:
@@ -1224,6 +1264,9 @@ class FileUserStore(UserStore):
         counts["reminders"] = len(self.list_reminders(user, include_completed=True))
         if paths.reminders_file.exists():
             paths.reminders_file.unlink()
+        counts["shortcuts"] = len(self.list_shortcuts(user))
+        if paths.shortcuts_file.exists():
+            paths.shortcuts_file.unlink()
         counts["memories"] = self.clear_memories(user)
         # Chat history and the audit log belong to this user too: a wipe
         # that leaves them behind is not a wipe. The BYOK key is NOT
@@ -1691,6 +1734,49 @@ class PostgresUserStore(UserStore):
         if not rows:
             return None
         return _normalise_pg_reminder(rows[0])
+
+    # Piece 27: shortcuts (Postgres backend — jarvis_shortcuts)
+    def list_shortcuts(self, user):
+        rows = self._fetch(
+            "SELECT id, label, prompt, created_at FROM jarvis_shortcuts "
+            "WHERE user_ns=%s ORDER BY created_at",
+            (user.namespace,),
+        )
+        return [{
+            "id": r["id"],
+            "label": r["label"],
+            "prompt": r["prompt"],
+            "created_at": r["created_at"].isoformat() if r.get("created_at") else _utcnow_iso(),
+        } for r in rows]
+
+    def add_shortcut(self, user, label, prompt):
+        from app.tools.shortcuts_tools import MAX_SHORTCUTS_PER_USER, SHORTCUTS_CAP_MESSAGE
+
+        rows = self._fetch(
+            "SELECT COUNT(*) AS n FROM jarvis_shortcuts WHERE user_ns=%s",
+            (user.namespace,),
+        )
+        if rows and int(rows[0].get("n") or 0) >= MAX_SHORTCUTS_PER_USER:
+            raise ValueError(SHORTCUTS_CAP_MESSAGE)
+        sid = f"sc_{secrets.token_hex(4)}"
+        now = _utcnow_iso()
+        self._exec(
+            "INSERT INTO jarvis_users (user_ns, email, display_name) VALUES (%s, %s, %s) "
+            "ON CONFLICT (user_ns) DO NOTHING",
+            (user.namespace, user.email, user.name),
+        )
+        self._exec(
+            "INSERT INTO jarvis_shortcuts (id, user_ns, label, prompt) "
+            "VALUES (%s, %s, %s, %s)",
+            (sid, user.namespace, label.strip(), prompt.strip()),
+        )
+        return {"id": sid, "label": label.strip(), "prompt": prompt.strip(),
+                "created_at": now}
+
+    def delete_shortcut(self, user, shortcut_id):
+        n = self._exec("DELETE FROM jarvis_shortcuts WHERE user_ns=%s AND id=%s",
+                       (user.namespace, shortcut_id))
+        return n > 0
 
     # BYOK key
     def save_key(self, user, encrypted, hint):
@@ -2227,6 +2313,7 @@ class PostgresUserStore(UserStore):
         counts: Dict[str, int] = {}
         for table, label in (("jarvis_notes", "notes"), ("jarvis_reminders", "reminders"),
                              ("jarvis_memories", "memories"), ("jarvis_chat_history", "chat"),
+                             ("jarvis_shortcuts", "shortcuts"),
                              ("jarvis_usage", "usage"), ("jarvis_action_log", "actions"),
                              ("jarvis_device_commands", "device_commands"),
                              ("jarvis_devices", "devices"),

@@ -807,6 +807,9 @@ document.addEventListener("DOMContentLoaded", () => {
         loadExtensionTokens();
         checkDueReminders();
       }
+      // Piece 27: auth just resolved — (re)load the shortcuts row
+      // (signed-out shows its honest string; signed-in fetches).
+      loadShortcuts();
     } catch (e) {
       /* Offline — the health check already shows the state. */
     }
@@ -1027,6 +1030,191 @@ document.addEventListener("DOMContentLoaded", () => {
     if (chatSearchResultsEl) chatSearchResultsEl.hidden = true;
     if (chatSearchListEl) chatSearchListEl.innerHTML = "";
     if (chatSearchStatusEl) chatSearchStatusEl.textContent = "";
+  });
+
+  // --- Piece 27: quick-action shortcuts (per-user saved prompts) ---
+  // The list comes from GET /api/shortcuts (auth-gated, returns
+  // {id, label, prompt} per shortcut; the backend worker owns the
+  // exact shape — both a bare array and {shortcuts: [...]} /
+  // {items: [...]} are accepted). Tapping a chip SENDS its prompt
+  // through the same send path as typing: askJarvis(prompt) fills
+  // the input and calls handleSendCommand() — the send logic is
+  // never duplicated here. That is the deliberate difference from
+  // the Capabilities examples and the quick chips, which only fill
+  // the input. The row lives in the footer above the input, so it
+  // never clashes with the Piece 26 search box up in the chat
+  // content. No shortcut is ever hardcoded; an empty list shows the
+  // honest empty state, never fake chips.
+  const shortcutsRow = document.getElementById("shortcuts-row");
+  const shortcutsChipsEl = document.getElementById("shortcuts-chips");
+  const shortcutsStatusEl = document.getElementById("shortcuts-status");
+  const shortcutsAddBtn = document.getElementById("shortcuts-add-btn");
+  const shortcutsAddForm = document.getElementById("shortcuts-add-form");
+  const shortcutsLabelInput = document.getElementById("shortcuts-label-input");
+  const shortcutsPromptInput = document.getElementById("shortcuts-prompt-input");
+  const shortcutsCancelBtn = document.getElementById("shortcuts-cancel-btn");
+  const SHORTCUTS_SIGNIN = "Sign in to use shortcuts.";
+  const SHORTCUTS_UNAVAILABLE = "Shortcuts are not available right now.";
+  const SHORTCUTS_EMPTY = "No shortcuts yet — save a prompt you use often.";
+  const SHORTCUTS_CAP = 20;
+  let shortcutsList = [];
+
+  function normalizeShortcut(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const label = raw.label || raw.name || raw.title || "";
+    const prompt = raw.prompt || raw.text || raw.command || raw.cmd || "";
+    if (typeof label !== "string" || !label.trim()) return null;
+    if (typeof prompt !== "string" || !prompt.trim()) return null;
+    return { id: raw.id != null ? String(raw.id) : null, label: label.trim(), prompt: prompt.trim() };
+  }
+
+  function renderShortcuts(list) {
+    if (!shortcutsChipsEl || !shortcutsStatusEl) return;
+    shortcutsList = list;
+    shortcutsChipsEl.innerHTML = "";
+    if (list.length === 0) {
+      shortcutsStatusEl.textContent = SHORTCUTS_EMPTY;
+      return;
+    }
+    shortcutsStatusEl.textContent = "";
+    list.forEach((sc) => {
+      // A wrapper span (not a button) holds two real buttons: the
+      // label button sends, the × deletes. Siblings, never nested —
+      // the × can never trigger a send.
+      const chip = document.createElement("span");
+      chip.className = "shortcut-chip";
+      chip.setAttribute("role", "listitem");
+      const sendBtnEl = document.createElement("button");
+      sendBtnEl.type = "button";
+      sendBtnEl.className = "shortcut-chip-send";
+      sendBtnEl.textContent = sc.label;
+      sendBtnEl.setAttribute("aria-label", "Send shortcut: " + sc.label);
+      sendBtnEl.addEventListener("click", () => askJarvis(sc.prompt));
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "shortcut-chip-delete";
+      delBtn.textContent = "×";
+      delBtn.setAttribute("aria-label", "Delete shortcut " + sc.label);
+      delBtn.setAttribute("title", "Delete shortcut");
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        deleteShortcut(sc.id);
+      });
+      chip.appendChild(sendBtnEl);
+      chip.appendChild(delBtn);
+      shortcutsChipsEl.appendChild(chip);
+    });
+  }
+
+  async function loadShortcuts() {
+    if (!shortcutsChipsEl || !shortcutsStatusEl) return;
+    // Auth not resolved yet (boot): say nothing — refreshMe() calls
+    // loadShortcuts() again once /api/auth/me has answered, so a
+    // signed-in user never flashes the signed-out string.
+    if (!meResolved) return;
+    if (!meState.authenticated) {
+      shortcutsChipsEl.innerHTML = "";
+      shortcutsList = [];
+      shortcutsStatusEl.textContent = SHORTCUTS_SIGNIN;
+      return;
+    }
+    shortcutsStatusEl.textContent = "Loading shortcuts…";
+    shortcutsChipsEl.innerHTML = "";
+    try {
+      const resp = await apiFetch("/api/shortcuts", { cache: "no-store" });
+      if (resp.status === 401) {
+        shortcutsStatusEl.textContent = SHORTCUTS_SIGNIN;
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const data = await resp.json();
+      const rawList = Array.isArray(data) ? data : (data && Array.isArray(data.shortcuts) ? data.shortcuts : (data && Array.isArray(data.items) ? data.items : null));
+      if (!rawList) throw new Error("Unexpected /api/shortcuts response");
+      renderShortcuts(rawList.map(normalizeShortcut).filter(Boolean));
+    } catch (_) {
+      shortcutsChipsEl.innerHTML = "";
+      shortcutsList = [];
+      shortcutsStatusEl.textContent = SHORTCUTS_UNAVAILABLE;
+    }
+  }
+
+  function setShortcutsAddFormVisible(visible) {
+    if (!shortcutsAddForm) return;
+    shortcutsAddForm.hidden = !visible;
+    if (shortcutsAddBtn) shortcutsAddBtn.setAttribute("aria-expanded", visible ? "true" : "false");
+    if (visible && shortcutsLabelInput) shortcutsLabelInput.focus();
+    if (!visible) {
+      if (shortcutsLabelInput) shortcutsLabelInput.value = "";
+      if (shortcutsPromptInput) shortcutsPromptInput.value = "";
+    }
+  }
+
+  async function saveShortcut(label, prompt) {
+    if (!shortcutsStatusEl) return;
+    try {
+      const resp = await apiFetch("/api/shortcuts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label: label, prompt: prompt }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.status === 401) {
+        shortcutsStatusEl.textContent = SHORTCUTS_SIGNIN;
+        return;
+      }
+      if (!resp.ok) {
+        // The server's error, plainly: a 422 is the cap ("You can
+        // save up to 20 shortcuts") or an empty label/prompt.
+        shortcutsStatusEl.textContent = friendlyDetail(
+          data.detail,
+          resp.status === 422 ? "You can save up to " + SHORTCUTS_CAP + " shortcuts." : "Could not save this shortcut."
+        );
+        return;
+      }
+      setShortcutsAddFormVisible(false);
+      await loadShortcuts();
+    } catch (_) {
+      shortcutsStatusEl.textContent = SHORTCUTS_UNAVAILABLE;
+    }
+  }
+
+  async function deleteShortcut(id) {
+    if (!id || !shortcutsStatusEl) return;
+    try {
+      const resp = await apiFetch("/api/shortcuts/" + encodeURIComponent(id), { method: "DELETE" });
+      if (resp.status === 401) {
+        shortcutsStatusEl.textContent = SHORTCUTS_SIGNIN;
+        return;
+      }
+      if (resp.status === 404) {
+        // Already gone (deleted elsewhere): resync the list rather
+        // than leaving a stale chip behind.
+        shortcutsStatusEl.textContent = "That shortcut is no longer saved.";
+        await loadShortcuts();
+        return;
+      }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      await loadShortcuts();
+    } catch (_) {
+      shortcutsStatusEl.textContent = "Could not delete this shortcut.";
+    }
+  }
+
+  if (shortcutsAddBtn) shortcutsAddBtn.addEventListener("click", () => {
+    setShortcutsAddFormVisible(shortcutsAddForm ? shortcutsAddForm.hidden : false);
+  });
+  if (shortcutsCancelBtn) shortcutsCancelBtn.addEventListener("click", () => setShortcutsAddFormVisible(false));
+  if (shortcutsAddForm) shortcutsAddForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const label = shortcutsLabelInput ? shortcutsLabelInput.value.trim() : "";
+    const prompt = shortcutsPromptInput ? shortcutsPromptInput.value.trim() : "";
+    // Refused client-side (the server also rejects it): never send
+    // an empty label or prompt.
+    if (!label || !prompt) {
+      if (shortcutsStatusEl) shortcutsStatusEl.textContent = "Add a label and a prompt to save a shortcut.";
+      return;
+    }
+    saveShortcut(label, prompt);
   });
 
   if (logoutBtn) {
@@ -3599,7 +3787,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (name === "status") loadStatus();
     if (name === "capabilities") loadCapabilities();
     if (name === "settings") { loadDataBackups(); loadDevicesSummary(); if (meState.authenticated) { loadNotificationsStatus(); loadExtensionTokens(); } }
-    if (name === "chat") chatStream.scrollTop = chatStream.scrollHeight;
+    if (name === "chat") { loadShortcuts(); chatStream.scrollTop = chatStream.scrollHeight; }
   }
 
   sidebarItems.forEach((item) => {

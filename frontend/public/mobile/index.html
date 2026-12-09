@@ -840,6 +840,31 @@
 
         <!-- Bottom Command Input Bar (Chat view only) -->
         <footer class="app-footer" id="app-footer">
+          <!-- Piece 27: quick-action shortcuts — the signed-in user's
+               saved prompts (GET /api/shortcuts). Tapping a chip SENDS
+               its prompt through the normal chat send path — unlike the
+               Capabilities examples and the quick chips below, which
+               only fill the input. The row sits above the input so it
+               never clashes with the Piece 26 search box, which lives
+               in the scrollable chat content above the stream. -->
+          <section id="shortcuts-row" class="shortcuts-row" aria-label="Quick-action shortcuts">
+            <div class="shortcuts-head">
+              <span class="shortcuts-title">Shortcuts</span>
+              <span class="shortcuts-note">Tap a shortcut to send it</span>
+              <button id="shortcuts-add-btn" class="btn-ghost shortcuts-add-btn" type="button" aria-expanded="false" aria-controls="shortcuts-add-form">+ Add shortcut</button>
+            </div>
+            <div id="shortcuts-chips" class="shortcuts-chips" role="list"></div>
+            <p id="shortcuts-status" class="key-status shortcuts-status" role="status"></p>
+            <form id="shortcuts-add-form" class="shortcuts-add-form" hidden autocomplete="off">
+              <input id="shortcuts-label-input" class="settings-input" type="text" placeholder="Label (e.g. Morning briefing)" maxlength="60" aria-label="Shortcut label" autocomplete="off">
+              <input id="shortcuts-prompt-input" class="settings-input" type="text" placeholder="Prompt to send…" maxlength="2000" aria-label="Shortcut prompt" autocomplete="off">
+              <div class="shortcuts-add-actions">
+                <button id="shortcuts-save-btn" class="btn-ghost" type="submit">Save</button>
+                <button id="shortcuts-cancel-btn" class="btn-ghost" type="button">Cancel</button>
+              </div>
+            </form>
+          </section>
+
           <div class="input-row">
             <!-- Push-to-Talk Voice Button -->
             <button id="voice-btn" class="touch-btn voice-btn" title="Push to talk (hold or tap to record)" aria-label="Voice input">

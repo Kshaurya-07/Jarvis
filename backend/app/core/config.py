@@ -102,6 +102,8 @@ class Settings(BaseSettings):
     BACKUPS_DIR: Path = Path("./backups")
     REMINDERS_FILE: Path = Path("./data/reminders.json")
     MEMORIES_FILE: Path = Path("./data/memories.json")
+    # Piece 27: per-user quick-action shortcuts (short label + full prompt).
+    SHORTCUTS_FILE: Path = Path("./data/shortcuts.json")
     ACTION_LOG_FILE: Path = Path("./logs/actions.jsonl")
 
     # Feature Flags & Settings
@@ -202,6 +204,7 @@ class Settings(BaseSettings):
         self.BACKUPS_DIR = self.BACKUPS_DIR.resolve()
         self.REMINDERS_FILE = self.REMINDERS_FILE.resolve()
         self.MEMORIES_FILE = self.MEMORIES_FILE.resolve()
+        self.SHORTCUTS_FILE = self.SHORTCUTS_FILE.resolve()
         self.GOOGLE_FALLBACK_TOKEN_FILE = self.GOOGLE_FALLBACK_TOKEN_FILE.resolve()
         self.ACTION_LOG_FILE = self.ACTION_LOG_FILE.resolve()
 

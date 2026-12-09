@@ -59,11 +59,11 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v26: Piece 26 chat history search in the
+    # Caches app shell (v27: Piece 27 quick-action shortcuts in the
     # Companion — bump on each shell change so the new shell reaches
     # users instead of the old cached one).
-    assert "jarvis-mobile-v26" in sw_code
-    assert "jarvis-mobile-v25" not in sw_code
+    assert "jarvis-mobile-v27" in sw_code
+    assert "jarvis-mobile-v26" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -2701,3 +2701,178 @@ def test_mobile_companion_piece26_chat_search_fixture_contract(client):
     # The fixture ids are not hardcoded anywhere in the frontend.
     assert "msg-1" not in js
     assert "msg-3" not in js
+
+
+def test_mobile_companion_piece27_shortcuts_html(client):
+    """Piece 27: the Chat-view footer has a shortcuts row above the
+    input (header + note + Add affordance, chips container, status
+    line, hidden add form with label + prompt fields). The note makes
+    the send-on-tap difference from the Capabilities examples visible."""
+    res = client.get("/mobile/")
+    assert res.status_code == 200
+    html = res.text
+
+    assert 'id="shortcuts-row"' in html
+    assert 'id="shortcuts-chips"' in html
+    assert 'id="shortcuts-status"' in html
+    assert 'id="shortcuts-add-btn"' in html
+    assert 'id="shortcuts-add-form"' in html
+    assert 'id="shortcuts-label-input"' in html
+    assert 'id="shortcuts-prompt-input"' in html
+    assert 'id="shortcuts-save-btn"' in html
+    assert 'id="shortcuts-cancel-btn"' in html
+    # Placement: inside the footer, above the input row — and below
+    # the Piece 26 search box, which lives in the chat content.
+    assert html.index('id="app-footer"') < html.index('id="shortcuts-row"') < html.index('class="input-row"')
+    assert html.index('id="chat-search-form"') < html.index('id="shortcuts-row"')
+    # The note states the send-on-tap behaviour plainly.
+    assert "Tap a shortcut to send it" in html
+    # The add form starts hidden and is a real form (submit saves).
+    assert 'id="shortcuts-add-form" class="shortcuts-add-form" hidden' in html
+    add_form = html.split('id="shortcuts-add-form"')[1].split("</form>")[0]
+    assert 'type="submit"' in add_form
+    assert 'type="button"' in add_form
+    assert "Cancel" in add_form
+    assert 'aria-expanded="false"' in html
+    assert 'aria-controls="shortcuts-add-form"' in html
+    assert "+ Add shortcut" in html
+
+
+def test_mobile_companion_piece27_shortcuts_js(client):
+    """Piece 27: the Companion fetches GET /api/shortcuts when the
+    Chat view is shown (and after auth resolves / add / delete),
+    renders label-only chips, sends a tapped chip through the same
+    send path as typing, adds via POST, deletes via DELETE with a ×
+    that cannot trigger a send, and shows honest empty / signed-out /
+    unavailable states. No shortcut is hardcoded."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    # Plumbing: row, chips, status, add affordance + form fields.
+    assert "shortcutsRow" in js
+    assert "shortcutsChipsEl" in js
+    assert "shortcutsStatusEl" in js
+    assert "shortcutsAddBtn" in js
+    assert "shortcutsAddForm" in js
+    assert "shortcutsLabelInput" in js
+    assert "shortcutsPromptInput" in js
+    assert "shortcutsCancelBtn" in js
+
+    # The one real source: GET /api/shortcuts through apiFetch.
+    assert 'apiFetch("/api/shortcuts", { cache: "no-store" })' in js
+    assert "loadShortcuts" in js
+    assert "renderShortcuts" in js
+    assert "normalizeShortcut" in js
+    # Loaded when the Chat view is shown and once auth resolves.
+    assert 'if (name === "chat") { loadShortcuts();' in js
+    assert "loadShortcuts();" in js
+    # The list accepts a bare array or {shortcuts: [...]} / {items: [...]}.
+    assert "data.shortcuts" in js
+    assert "data.items" in js
+    assert "Array.isArray(data)" in js
+
+    # Tap a chip = SEND through the same path as typing (askJarvis
+    # fills the input and calls handleSendCommand); the send logic
+    # is not duplicated in the shortcuts code.
+    assert "askJarvis(sc.prompt)" in js
+    assert "shortcut-chip-send" in js
+    assert "handleSendCommand" in js
+    # The × deletes (DELETE /api/shortcuts/{id}) and stops the click
+    # from reaching the send button.
+    assert "deleteShortcut" in js
+    assert 'apiFetch("/api/shortcuts/" + encodeURIComponent(id), { method: "DELETE" })' in js
+    assert "shortcut-chip-delete" in js
+    assert "e.stopPropagation()" in js
+    # Add: POST /api/shortcuts {label, prompt}; empty label/prompt
+    # refused client-side before any fetch.
+    assert "saveShortcut" in js
+    assert 'method: "POST"' in js
+    assert 'body: JSON.stringify({ label: label, prompt: prompt })' in js
+    assert "Add a label and a prompt to save a shortcut." in js
+    assert 'shortcutsAddForm.addEventListener("submit"' in js
+    assert "e.preventDefault()" in js
+    # The list reloads after a successful add and after a delete.
+    assert js.count("await loadShortcuts()") >= 2
+
+    # Honest states, no fake chips.
+    assert "Sign in to use shortcuts." in js
+    assert "Shortcuts are not available right now." in js
+    assert "No shortcuts yet — save a prompt you use often." in js
+    assert "SHORTCUTS_SIGNIN" in js
+    assert "SHORTCUTS_UNAVAILABLE" in js
+    assert "SHORTCUTS_EMPTY" in js
+    # 401 is signed-out, not a generic failure; the cap error is the
+    # server's wording, shown plainly (built from the SHORTCUTS_CAP
+    # constant, so the literal is split across the concatenation).
+    assert "resp.status === 401" in js
+    assert '"You can save up to " + SHORTCUTS_CAP + " shortcuts."' in js
+    assert "SHORTCUTS_CAP = 20" in js
+    # A 404 on delete resyncs instead of leaving a stale chip.
+    assert "resp.status === 404" in js
+    assert "That shortcut is no longer saved." in js
+
+
+def test_mobile_companion_piece27_shortcuts_css(client):
+    """Piece 27: shortcuts styling uses design tokens only, is static
+    (no animation), and chips are 999px pills like the quick chips."""
+    res = client.get("/mobile/style.css")
+    assert res.status_code == 200
+    css = res.text
+
+    for cls in (".shortcuts-row", ".shortcuts-head", ".shortcuts-title",
+                ".shortcuts-note", ".shortcuts-add-btn",
+                ".shortcuts-chips", ".shortcut-chip",
+                ".shortcut-chip-send", ".shortcut-chip-delete",
+                ".shortcuts-status", ".shortcuts-add-form",
+                ".shortcuts-add-actions"):
+        assert cls in css
+    # Tokens only: elevated chip background, secondary label text.
+    assert "var(--bg-elevated)" in css.split(".shortcut-chip {")[1].split("}")[0]
+    assert "var(--text-secondary)" in css.split(".shortcut-chip-send {")[1].split("}")[0]
+    # Radii follow the design system (999px pills).
+    assert "var(--radius-pill)" in css.split(".shortcut-chip {")[1].split("}")[0]
+    # Static: no animation in the Piece 27 rules.
+    piece27_css = css.split("/* --- Piece 27")[1].split("/* --- Settings view ---")[0]
+    assert "animation" not in piece27_css
+    # The hidden add form stays hidden.
+    assert ".shortcuts-add-form[hidden]" in css
+
+
+def test_mobile_companion_piece27_shortcuts_fixture_contract(client):
+    """Piece 27: FIXTURE payloads in the exact shapes
+    GET /api/shortcuts may return (labelled as fixtures — NOT real
+    data) are well-formed, and the served JS consumes every field of
+    the contract. The backend endpoint is built by a parallel worker;
+    this test pins the frontend to the contract so the two halves
+    agree when they land."""
+    # Spelling A: a bare array of {id, label, prompt}.
+    shortcuts_fixture_a = [
+        {"id": "sc-1", "label": "Morning briefing",
+         "prompt": "Give me my daily briefing."},
+        {"id": "sc-2", "label": "System status",
+         "prompt": "What is the system status?"},
+    ]
+    # Spelling B: {shortcuts: [...]} with the same record shape.
+    shortcuts_fixture_b = {"shortcuts": [
+        {"id": "sc-3", "label": "Reminders",
+         "prompt": "List my upcoming reminders."},
+    ]}
+
+    for sc in shortcuts_fixture_a + shortcuts_fixture_b["shortcuts"]:
+        assert set(sc) == {"id", "label", "prompt"}
+        assert sc["label"] and sc["prompt"]
+    # The cap is server-side (20): fixtures stay well under it.
+    assert len(shortcuts_fixture_a) + len(shortcuts_fixture_b["shortcuts"]) <= 20
+
+    # The served JS reads every contract field.
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+    for field in ("raw.label", "raw.prompt", "raw.id",
+                  "data.shortcuts", "data.items"):
+        assert field in js
+    # The fixture ids/labels are not hardcoded anywhere in the frontend.
+    assert "sc-1" not in js
+    assert "sc-3" not in js
+    assert "Morning briefing" not in js

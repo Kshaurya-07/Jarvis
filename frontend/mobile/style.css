@@ -2374,6 +2374,122 @@ textarea.settings-input {
   outline-offset: 2px;
 }
 
+/* --- Piece 27: Quick-action shortcuts (Chat view footer) --- */
+/* The row sits above the input in the footer, below the chat stream.
+   Chips are 999px pills like the quick chips; the label button sends
+   the prompt, the × deletes it. Static, tokens only. */
+.shortcuts-row {
+  max-width: 880px;
+  width: 100%;
+  margin-left: auto;
+  margin-right: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shortcuts-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.shortcuts-title {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.shortcuts-note {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.shortcuts-add-btn {
+  margin-left: auto;
+  padding: 2px 8px;
+  min-height: 28px;
+  font-size: 0.78rem;
+}
+
+.shortcuts-chips {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+.shortcuts-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.shortcut-chip {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  padding-left: 4px;
+  padding-right: 2px;
+  min-height: 32px;
+}
+
+.shortcut-chip-send {
+  padding: 6px 8px;
+  min-height: 28px;
+  font-size: 0.78rem;
+  background: transparent;
+  color: var(--text-secondary);
+  border: none;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.shortcut-chip-send:hover {
+  color: var(--text-primary);
+}
+
+.shortcut-chip-delete {
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.95rem;
+  line-height: 1;
+  background: transparent;
+  color: var(--text-secondary);
+  border: none;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+}
+.shortcut-chip-delete:hover {
+  color: var(--text-primary);
+  background-color: rgba(77, 107, 255, 0.18);
+}
+
+.shortcuts-status {
+  margin: 0;
+}
+
+.shortcuts-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.shortcuts-add-form[hidden] {
+  display: none;
+}
+
+.shortcuts-add-actions {
+  display: flex;
+  gap: 6px;
+}
+
 /* --- Settings view --- */
 .settings-section {
   margin-bottom: 20px;

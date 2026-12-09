@@ -27,6 +27,9 @@ from app.api.schemas import (
     ExtensionTokenDeleteResponse,
     ReminderCreateRequest,
     ReminderResponse,
+    ShortcutCreateRequest,
+    ShortcutResponse,
+    ShortcutDeleteResponse,
     PushSubscribeRequest,
     MemoryCreateRequest,
     MemoryResponse,
@@ -902,6 +905,53 @@ async def delete_reminder_endpoint(
             detail=res.error,
         )
     return res.output
+
+
+# --- Piece 27: Quick-action Shortcuts Endpoints ---
+# Saved prompts (short label + full prompt text) for the signed-in user.
+# Cap: 20 per user — the 21st create is a 422 with the cap message.
+
+@router.get("/shortcuts", response_model=List[ShortcutResponse], tags=["Shortcuts"])
+async def get_shortcuts(user: UserIdentity = Depends(require_user)) -> List[ShortcutResponse]:
+    """List the signed-in user's shortcuts, in creation order."""
+    items = get_user_store().list_shortcuts(user)
+    return [ShortcutResponse(**s) for s in items]
+
+
+@router.post("/shortcuts", response_model=ShortcutResponse, status_code=status.HTTP_201_CREATED, tags=["Shortcuts"])
+async def create_shortcut_endpoint(req: ShortcutCreateRequest, user: UserIdentity = Depends(require_user)) -> ShortcutResponse:
+    """Create a shortcut for the signed-in user.
+
+    ``label`` and ``prompt`` are both required and non-empty after
+    stripping (blank values are a 422 from the schema). At most 20
+    shortcuts per user — creating the 21st is a 422 with
+    "You can save up to 20 shortcuts".
+    """
+    try:
+        s = get_user_store().add_shortcut(user, label=req.label, prompt=req.prompt)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(e),
+        )
+    return ShortcutResponse(**s)
+
+
+@router.delete("/shortcuts/{shortcut_id}", response_model=ShortcutDeleteResponse, tags=["Shortcuts"])
+async def delete_shortcut_endpoint(shortcut_id: str, user: UserIdentity = Depends(require_user)) -> ShortcutDeleteResponse:
+    """Delete one of the signed-in user's shortcuts by id.
+
+    A shortcut that does not exist — or belongs to another user — is a
+    404 (the two cases are indistinguishable by design, so no ownership
+    information leaks). Deleting removes only that shortcut.
+    """
+    deleted = get_user_store().delete_shortcut(user, shortcut_id.strip())
+    if not deleted:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Shortcut with ID '{shortcut_id}' not found.",
+        )
+    return ShortcutDeleteResponse(deleted=True, id=shortcut_id.strip())
 
 
 # --- Piece 8: Push Notifications Endpoints ---

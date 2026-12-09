@@ -230,6 +230,44 @@ class ReminderResponse(BaseModel):
     recurrence_days: List[int] = Field(default_factory=list)
 
 
+# --- Piece 27 Schemas (Quick-action shortcuts) ---
+
+class ShortcutCreateRequest(BaseModel):
+    """Payload to create a quick-action shortcut: a short label plus the
+    full prompt text it expands to."""
+    label: str = Field(..., min_length=1, max_length=100, description="Short label shown on the shortcut chip.")
+    prompt: str = Field(..., min_length=1, max_length=4000, description="Full prompt text the shortcut expands to.")
+
+    @model_validator(mode="after")
+    def _strip_and_reject_blank(self):
+        # min_length=1 alone accepts whitespace-only strings; strip and
+        # reject those too, so "" and "   " are both a 422, never a
+        # stored blank shortcut. Stripped values are stored back.
+        label = self.label.strip()
+        prompt = self.prompt.strip()
+        if not label:
+            raise ValueError("Shortcut 'label' is required and must be non-empty.")
+        if not prompt:
+            raise ValueError("Shortcut 'prompt' is required and must be non-empty.")
+        self.label = label
+        self.prompt = prompt
+        return self
+
+
+class ShortcutResponse(BaseModel):
+    """Shortcut item representation."""
+    id: str
+    label: str
+    prompt: str
+    created_at: str
+
+
+class ShortcutDeleteResponse(BaseModel):
+    """Result of deleting a shortcut."""
+    deleted: bool
+    id: str
+
+
 # --- Piece 8 Schemas (Push Notifications) ---
 
 class PushSubscriptionKeys(BaseModel):
