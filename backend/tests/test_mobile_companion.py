@@ -57,9 +57,9 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v6: Piece 6 presence expressions — bump on each shell change
+    # Caches app shell (v7: Piece 7 presence states — bump on each shell change
     # so the new shell reaches users instead of the old cached one).
-    assert "jarvis-mobile-v6" in sw_code
+    assert "jarvis-mobile-v7" in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -517,7 +517,9 @@ def test_mobile_companion_presence(client):
 def test_mobile_companion_presence_states(client):
     """Verify the presence state machine in app.js: the avatar is driven
     by real Companion state (recording, TTS, in-flight chat) with a
-    clear priority — listening > speaking > thinking > idle."""
+    clear priority — listening > speaking > thinking > waiting > error
+    > offline > idle (Piece 7 adds waiting and offline below the
+    active-conversation states)."""
     res = client.get("/mobile/app.js")
     assert res.status_code == 200
     js = res.text
@@ -529,12 +531,23 @@ def test_mobile_companion_presence_states(client):
     assert "presenceThinking" in js
     assert "presenceSpeaking" in js
     assert "presenceError" in js
+    assert "presenceDeviceWaiting" in js
+    assert "presenceToolWaiting" in js
+    assert "presenceDeviceOffline" in js
     assert "PRESENCE_LABELS" in js
-    for label in ("Ready", "Listening…", "Thinking…", "Speaking…", "Something went wrong"):
+    for label in ("Ready", "Listening…", "Thinking…", "Speaking…", "Waiting for approval", "Something went wrong", "Device offline"):
         assert label in js
-    for state in ('"listening"', '"speaking"', '"thinking"', '"error"', '"idle"'):
+    for state in ('"listening"', '"speaking"', '"thinking"', '"waiting"', '"error"', '"offline"', '"idle"'):
         assert state in js
     assert 'setAttribute("data-state"' in js
+
+    # Priority order in the updater: listening > speaking > thinking >
+    # waiting > error > offline > idle. An active conversation always
+    # takes precedence over the Piece 7 attention cues.
+    updater = js.split("function updatePresence()")[1].split("function clearPresenceError")[0]
+    order = ['"listening"', '"speaking"', '"thinking"', '"waiting"', '"error"', '"offline"', '"idle"']
+    positions = [updater.index(s) for s in order]
+    assert positions == sorted(positions)
 
     # Thinking: set where the chat request starts/finishes.
     assert "setOperationActive" in js
@@ -569,6 +582,8 @@ def test_mobile_companion_presence_css(client):
         '.presence[data-state="listening"]',
         '.presence[data-state="thinking"]',
         '.presence[data-state="speaking"]',
+        '.presence[data-state="waiting"]',
+        '.presence[data-state="offline"]',
     ):
         assert selector in css
     for keyframes in (
@@ -636,4 +651,76 @@ def test_mobile_companion_presence_phase2_css(client):
     # .presence-ring, which the word/done animations target.
     reduced = css.split("prefers-reduced-motion")[1]
     assert ".presence-core" in reduced
+    assert ".presence-ring" in reduced
+
+
+def test_mobile_companion_presence_phase7_js(client):
+    """Verify the Piece 7 presence wiring in app.js: a distinct waiting
+    state while anything awaits approval, and a distinct offline cue
+    while a paired device's live status is stale — both driven by the
+    real data the Companion already fetches, never faked."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    # Signals + single refresh: the waiting flag is the OR of the two
+    # pending lists (device commands + tool confirmations), so one loader
+    # can never clear the other's signal.
+    assert "refreshPresenceSignals" in js
+    assert "setPresenceDeviceOfflineFromList" in js
+    assert "isDeviceLiveStale" in js
+    assert "PRESENCE_OFFLINE_AFTER_MS" in js
+    assert "5 * 60 * 1000" in js
+    assert "/api/commands?status=pending_confirmation&limit=1" in js
+    assert '"/api/confirm/pending"' in js
+    assert '"/api/devices"' in js
+    # Stale rule mirrors the Devices view exactly: an approved device
+    # whose live-status timestamp is older than 5 minutes. A device with
+    # no live status at all is NOT stale (the Devices view says "No live
+    # status yet" for those).
+    assert 'device.status !== "approved"' in js
+    assert "live_updated_at" in js
+    assert "reported_at" in js
+
+    # Loader hooks: the views update the same flags when they load.
+    assert "presenceDeviceWaiting = Array.isArray(items) && items.length > 0" in js
+    assert "presenceToolWaiting = Array.isArray(items) && items.length > 0" in js
+    assert "presenceToolWaiting = Array.isArray(pendingList) && pendingList.length > 0" in js
+    assert "setPresenceDeviceOfflineFromList" in js
+
+    # Refresh triggers: boot + every 60s, after a chat send, after an
+    # approve/deny, and when the tab becomes visible again.
+    assert "setInterval(refreshPresenceSignals, 60000)" in js
+    assert "refreshPresenceSignals()" in js
+    resolve_device = js.split("async function resolveDeviceCommand")[1].split("async function loadDeviceCommands")[0]
+    assert "refreshPresenceSignals" in resolve_device
+    resolve_activity = js.split("async function resolveActivityConfirmation")[1].split("async function loadRecentActions")[0]
+    assert "refreshPresenceSignals" in resolve_activity
+
+    # Signed out: the signals clear (nothing can be pending, no device
+    # can be stale) instead of showing another user's leftovers.
+    assert "if (!meState.authenticated)" in js
+
+
+def test_mobile_companion_presence_phase7_css(client):
+    """Verify the Piece 7 presence styles: an amber waiting state and a
+    muted offline cue, both distinct from the other states and both
+    disabled under reduced motion."""
+    res = client.get("/mobile/style.css")
+    assert res.status_code == 200
+    css = res.text
+
+    # Waiting: amber ring + caption, slower ring pulse than listening.
+    assert '.presence[data-state="waiting"]' in css
+    assert '.presence[data-state="waiting"] .presence-ring-outer' in css
+    assert "var(--warning)" in css.split('.presence[data-state="waiting"]')[1].split("}")[0]
+    assert "2.2s" in css
+    # Offline: muted rings/core, caption in muted grey — never danger red.
+    assert '.presence[data-state="offline"]' in css
+    offline_section = css.split('.presence[data-state="offline"]', 1)[1].split("/* Word-timed")[0]
+    assert "var(--text-secondary)" in offline_section
+    assert "var(--danger)" not in offline_section
+    # Reduced motion: the waiting pulse is off too — the reduced-motion
+    # block switches off .presence-ring, which the waiting pulse targets.
+    reduced = css.split("prefers-reduced-motion")[1]
     assert ".presence-ring" in reduced

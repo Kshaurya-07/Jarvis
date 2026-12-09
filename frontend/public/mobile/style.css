@@ -767,15 +767,18 @@ textarea.settings-input {
   cursor: pointer;
 }
 
-/* Companion presence (Piece 5 + 6): a living avatar in the Chat view.
+/* Companion presence (Piece 5 + 6 + 7): a living avatar in the Chat view.
    Pure CSS/SVG — no images. The avatar evolves the header .logo-orb
    motif (same radial gradient). Its state comes from a data-state
    attribute set by app.js from real Companion state only:
-   idle / listening / thinking / speaking / error. Pinned above the chat
-   stream (flex: none), never blocking input or messages. Piece 6 adds
-   two transient accents (classes, not states): .presence-word, a short
-   core pop per spoken word, and .presence-done, a brief celebration
-   when a chat turn completes successfully. */
+   idle / listening / thinking / speaking / waiting / error / offline.
+   Pinned above the chat stream (flex: none), never blocking input or
+   messages. Piece 6 adds two transient accents (classes, not states):
+   .presence-word, a short core pop per spoken word, and .presence-done,
+   a brief celebration when a chat turn completes successfully. Piece 7
+   adds waiting (something awaits the user's approval) and offline (a
+   paired device's live status is stale) — both below the
+   active-conversation states, waiting in amber, offline muted. */
 .presence {
   display: flex;
   align-items: center;
@@ -904,6 +907,39 @@ textarea.settings-input {
 }
 .presence[data-state="error"] .presence-state {
   color: var(--danger);
+}
+
+/* Waiting (Piece 7): a gated device command or a tool confirmation is
+   awaiting the user's approval. Amber, slow and calm — an attention
+   cue, not an alarm. Distinct from listening: a slower ring pulse
+   (2.2s vs 1.2s) and an amber ring + caption. */
+.presence[data-state="waiting"] .presence-ring-outer {
+  stroke: var(--warning);
+  animation: presence-ring-pulse 2.2s ease-out infinite;
+}
+.presence[data-state="waiting"] .presence-core {
+  animation: presence-breathe 2.2s ease-in-out infinite alternate;
+}
+.presence[data-state="waiting"] .presence-state {
+  color: var(--warning);
+}
+
+/* Offline (Piece 7): a paired device's live status is stale (>5 min —
+   the same rule the Devices view uses for "bridge may be offline").
+   Informational only, deliberately quiet: rings dim, core loses its
+   glow and rests, caption in muted grey. Never an error, never an
+   alarm. */
+.presence[data-state="offline"] .presence-ring-outer,
+.presence[data-state="offline"] .presence-ring-mid {
+  opacity: 0.15;
+}
+.presence[data-state="offline"] .presence-core {
+  animation: none;
+  filter: none;
+  opacity: 0.55;
+}
+.presence[data-state="offline"] .presence-state {
+  color: var(--text-secondary);
 }
 
 /* Word-timed speaking (Piece 6): one short core pop per spoken word,

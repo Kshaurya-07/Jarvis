@@ -82,20 +82,35 @@ document.addEventListener("DOMContentLoaded", () => {
   let recognitionInstance = null;
   let isRecording = false;
 
-  // Companion presence (Piece 5 + 6): the avatar reflects real state only.
-  // Priority: listening > speaking > thinking > error > idle. Thinking is
-  // set by setOperationActive (a chat request in flight); speaking is set
-  // by the TTS utterance events in speakResponse; listening is
-  // isRecording; error is set only by a real failed chat request (never
-  // by a user stop) and clears on the next send or after a few seconds.
-  // Transient accents (never states): a per-word pulse while speaking
-  // (Piece 6, onboundary) and a short "task done" pop when a turn
-  // completes successfully.
+  // Companion presence (Piece 5 + 6 + 7): the avatar reflects real state only.
+  // Priority: listening > speaking > thinking > waiting > error > offline
+  // > idle. Thinking is set by setOperationActive (a chat request in
+  // flight); speaking is set by the TTS utterance events in speakResponse;
+  // listening is isRecording; error is set only by a real failed chat
+  // request (never by a user stop) and clears on the next send or after a
+  // few seconds. Piece 7 adds two more signals, both driven by data the
+  // Companion already fetches: waiting is true while anything awaits the
+  // user's approval (a gated device command, or a tool confirmation);
+  // offline is true while a paired device's live status is stale (>5 min
+  // — the same rule the Devices view uses for "bridge may be offline").
+  // Waiting sits below the active-conversation states (a conversation
+  // takes precedence) and above error: it is persistent and actionable,
+  // while error is transient (8s) and already visible in the chat
+  // stream. Offline is informational and lowest. Transient accents
+  // (never states): a per-word pulse while speaking (Piece 6,
+  // onboundary) and a short "task done" pop when a turn completes
+  // successfully.
   const presenceEl = document.getElementById("companion-presence");
   const presenceStateEl = document.getElementById("presence-state");
   let presenceThinking = false;
   let presenceSpeaking = false;
   let presenceError = false;
+  let presenceDeviceWaiting = false;
+  let presenceToolWaiting = false;
+  let presenceDeviceOffline = false;
+  // A paired device's live status counts as stale after 5 minutes — the
+  // same threshold the Devices view uses for "bridge may be offline".
+  const PRESENCE_OFFLINE_AFTER_MS = 5 * 60 * 1000;
   let presenceErrorTimer = null;
   let presenceDoneTimer = null;
   let presenceWordTimer = null;
@@ -105,14 +120,18 @@ document.addEventListener("DOMContentLoaded", () => {
     listening: "Listening…",
     thinking: "Thinking…",
     speaking: "Speaking…",
+    waiting: "Waiting for approval",
     error: "Something went wrong",
+    offline: "Device offline",
   };
   function updatePresence() {
     if (!presenceEl) return;
     const state = isRecording ? "listening"
       : presenceSpeaking ? "speaking"
       : presenceThinking ? "thinking"
-      : presenceError ? "error" : "idle";
+      : (presenceDeviceWaiting || presenceToolWaiting) ? "waiting"
+      : presenceError ? "error"
+      : presenceDeviceOffline ? "offline" : "idle";
     // A new turn cancels the "task done" celebration.
     if (state !== "idle") presenceEl.classList.remove("presence-done");
     presenceEl.setAttribute("data-state", state);
@@ -156,6 +175,72 @@ document.addEventListener("DOMContentLoaded", () => {
     presenceEl.classList.add("presence-word");
     if (presenceWordTimer) clearTimeout(presenceWordTimer);
     presenceWordTimer = setTimeout(() => presenceEl.classList.remove("presence-word"), 220);
+  }
+
+  // Piece 7: the two attention signals behind the waiting/offline
+  // avatar states. Both come from data the Companion already fetches —
+  // nothing is invented, and a failed fetch leaves the flags untouched
+  // (stale data beats flashing the avatar on a network blip). A 401
+  // (signed out) clears them: with no user, nothing can be pending and
+  // no device can be stale.
+  function isDeviceLiveStale(device) {
+    // Mirrors the Devices view's "bridge may be offline" rule exactly:
+    // an approved device whose live-status timestamp is older than 5
+    // minutes. A device with no live status at all is NOT stale here —
+    // the Devices view says "No live status yet — start the bridge with
+    // --poll" for those, and the avatar must not nag about a device the
+    // user has only just linked.
+    if (!device || device.status !== "approved") return false;
+    const stamp = device.live_updated_at
+      || (device.live_status && device.live_status.reported_at) || null;
+    if (!stamp) return false;
+    const t = new Date(stamp).getTime();
+    return !Number.isNaN(t) && (Date.now() - t) > PRESENCE_OFFLINE_AFTER_MS;
+  }
+  function setPresenceDeviceOfflineFromList(devices) {
+    const list = Array.isArray(devices) ? devices : [];
+    presenceDeviceOffline = list.some(isDeviceLiveStale);
+    updatePresence();
+  }
+  async function refreshPresenceSignals() {
+    // One light refresh of all three presence signals, for the Chat view
+    // (the Devices/Activity loaders update the same flags when those
+    // views load). Runs on a 60s timer, after a chat send, after an
+    // approve/deny, and when the tab becomes visible again. Cheap by
+    // design: the pending-commands call asks for 1 item (only "any?"
+    // matters), and the device list is capped at 10 per user.
+    if (!meState.authenticated) {
+      presenceDeviceWaiting = false;
+      presenceToolWaiting = false;
+      presenceDeviceOffline = false;
+      updatePresence();
+      return;
+    }
+    try {
+      const resp = await apiFetch("/api/commands?status=pending_confirmation&limit=1", { cache: "no-store" });
+      if (resp.status === 401) { presenceDeviceWaiting = false; }
+      else if (resp.ok) {
+        const items = await resp.json();
+        presenceDeviceWaiting = Array.isArray(items) && items.length > 0;
+      }
+    } catch (_) { /* leave the flag as-is on a network error */ }
+    try {
+      const resp = await apiFetch("/api/confirm/pending", { cache: "no-store" });
+      if (resp.status === 401) { presenceToolWaiting = false; }
+      else if (resp.ok) {
+        const items = await resp.json();
+        presenceToolWaiting = Array.isArray(items) && items.length > 0;
+      }
+    } catch (_) { /* leave the flag as-is on a network error */ }
+    try {
+      const resp = await apiFetch("/api/devices", { cache: "no-store" });
+      if (resp.status === 401) { presenceDeviceOffline = false; }
+      else if (resp.ok) {
+        const devices = await resp.json();
+        presenceDeviceOffline = (Array.isArray(devices) ? devices : []).some(isDeviceLiveStale);
+      }
+    } catch (_) { /* leave the flag as-is on a network error */ }
+    updatePresence();
   }
 
   // Phase 11: In-Memory Session Token ONLY (Never stored in localStorage, cookies, or logs!)
@@ -326,6 +411,10 @@ document.addEventListener("DOMContentLoaded", () => {
         historyLoaded = true;
         loadChatHistory();
       }
+      // Piece 7: auth just resolved — sync the avatar's waiting/offline
+      // cues now, so a signed-in user sees them at a glance instead of
+      // waiting for the next 60s tick.
+      refreshPresenceSignals();
     } catch (e) {
       /* Offline — the health check already shows the state. */
     }
@@ -1109,6 +1198,10 @@ document.addEventListener("DOMContentLoaded", () => {
   refreshMe();
   loadConnectorsStatus();
   setInterval(checkHealth, 15000);
+  // Piece 7: keep the avatar's waiting/offline cues fresh in the Chat
+  // view — a light refresh every 60s (see refreshPresenceSignals).
+  refreshPresenceSignals();
+  setInterval(refreshPresenceSignals, 60000);
 
   // The wizard must force-appear whenever a step is pending — including
   // after a back-forward-cache restore or a tab switch, which do not
@@ -1369,6 +1462,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
       // Check if any confirmation was requested
       await checkForPendingConfirmations();
+      // Piece 7: a turn can also leave a gated device command waiting —
+      // re-sync all presence signals now, not just on the next 60s tick.
+      await refreshPresenceSignals();
     } catch (err) {
       if (err.name === "AbortError") {
         appendMessage("assistant", "Operation stopped by user.");
@@ -1497,6 +1593,9 @@ document.addEventListener("DOMContentLoaded", () => {
       const resp = await apiFetch("/api/confirm/pending");
       if (!resp.ok) return;
       const pendingList = await resp.json();
+      // Piece 7: the same list drives the avatar's waiting state.
+      presenceToolWaiting = Array.isArray(pendingList) && pendingList.length > 0;
+      updatePresence();
       if (!Array.isArray(pendingList) || pendingList.length === 0) return;
 
       for (const item of pendingList) {
@@ -1547,6 +1646,8 @@ document.addEventListener("DOMContentLoaded", () => {
       cardEl.innerHTML = `
         <p class="confirmation-desc"><strong>Action ${approve ? "Approved" : "Denied"}:</strong> ${escapeHtml(res.message || "Completed.")}</p>
       `;
+      // Piece 7: the pending list changed — re-sync the avatar's waiting state.
+      await refreshPresenceSignals();
     } catch (e) {
       alert("Failed to submit confirmation: " + e.message);
     }
@@ -2160,10 +2261,15 @@ document.addEventListener("DOMContentLoaded", () => {
       const resp = await apiFetch("/api/confirm/pending");
       if (resp.status === 401) {
         pendingConfirmationsList.innerHTML = '<div class="actions-empty">Sign in to see confirmations.</div>';
+        presenceToolWaiting = false;
+        updatePresence();
         return;
       }
       if (!resp.ok) throw new Error("HTTP " + resp.status);
       const items = await resp.json();
+      // Piece 7: the same list drives the avatar's waiting state.
+      presenceToolWaiting = Array.isArray(items) && items.length > 0;
+      updatePresence();
       if (!Array.isArray(items) || items.length === 0) {
         pendingConfirmationsList.innerHTML = '<div class="actions-empty">Nothing waiting for approval.</div>';
         return;
@@ -2209,6 +2315,8 @@ document.addEventListener("DOMContentLoaded", () => {
       cardEl.innerHTML = `
         <p class="confirmation-desc"><strong>Action ${approve ? "Approved" : "Denied"}:</strong> ${escapeHtml(res.message || "Completed.")}</p>
       `;
+      // Piece 7: the pending list changed — re-sync the avatar's waiting state.
+      await refreshPresenceSignals();
     } catch (e) {
       alert("Failed to submit confirmation: " + e.message);
     }
@@ -2360,10 +2468,14 @@ document.addEventListener("DOMContentLoaded", () => {
       if (resp.status === 401) {
         devicesListEl.innerHTML = '<div class="empty-state">Sign in to see your paired devices.</div>';
         renderCommandDeviceSelect([]);
+        presenceDeviceOffline = false;
+        updatePresence();
         return;
       }
       if (!resp.ok) throw new Error("HTTP " + resp.status);
       const devices = await resp.json();
+      // Piece 7: the same list drives the avatar's offline cue.
+      setPresenceDeviceOfflineFromList(Array.isArray(devices) ? devices : []);
       renderDevices(Array.isArray(devices) ? devices : []);
       renderCommandDeviceSelect(Array.isArray(devices) ? devices : []);
     } catch (e) {
@@ -2866,10 +2978,15 @@ document.addEventListener("DOMContentLoaded", () => {
       const resp = await apiFetch("/api/commands?status=pending_confirmation&limit=20", { cache: "no-store" });
       if (resp.status === 401) {
         devicePendingList.innerHTML = '<div class="actions-empty">Sign in to see confirmations.</div>';
+        presenceDeviceWaiting = false;
+        updatePresence();
         return;
       }
       if (!resp.ok) throw new Error("HTTP " + resp.status);
       const items = await resp.json();
+      // Piece 7: the same list drives the avatar's waiting state.
+      presenceDeviceWaiting = Array.isArray(items) && items.length > 0;
+      updatePresence();
       if (!Array.isArray(items) || items.length === 0) {
         devicePendingList.innerHTML = '<div class="actions-empty">Nothing waiting for approval.</div>';
         return;
@@ -2911,6 +3028,8 @@ document.addEventListener("DOMContentLoaded", () => {
       cardEl.innerHTML = '<p class="confirmation-desc"><strong>Command ' + (approve ? "approved" : "denied") + ".</strong>" + (approve ? " The device will run it next time it polls." : "") + "</p>";
       if (approve) pollCommandUntilTerminal(commandId);
       await loadDeviceCommands();
+      // Piece 7: the pending list changed — re-sync the avatar's waiting state.
+      await refreshPresenceSignals();
     } catch (e) {
       alert("Failed to submit confirmation: " + e.message);
     }
