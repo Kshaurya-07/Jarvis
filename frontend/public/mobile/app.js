@@ -82,9 +82,9 @@ document.addEventListener("DOMContentLoaded", () => {
   let recognitionInstance = null;
   let isRecording = false;
 
-  // Companion presence (Piece 5 + 6 + 7): the avatar reflects real state only.
-  // Priority: listening > speaking > thinking > waiting > error > offline
-  // > idle. Thinking is set by setOperationActive (a chat request in
+  // Companion presence (Piece 5 + 6 + 7 + 9): the avatar reflects real state only.
+  // Priority: listening > speaking > thinking > waiting > attention >
+  // error > offline > idle. Thinking is set by setOperationActive (a chat request in
   // flight); speaking is set by the TTS utterance events in speakResponse;
   // listening is isRecording; error is set only by a real failed chat
   // request (never by a user stop) and clears on the next send or after a
@@ -96,7 +96,14 @@ document.addEventListener("DOMContentLoaded", () => {
   // Waiting sits below the active-conversation states (a conversation
   // takes precedence) and above error: it is persistent and actionable,
   // while error is transient (8s) and already visible in the chat
-  // stream. Offline is informational and lowest. Transient accents
+  // stream. Offline is informational and lowest. Piece 9 adds attention:
+  // Jarvis wants to tell the user something — a reminder that was
+  // actually push-notified (check-due response) or a push that arrived
+  // while the app was open (service-worker message). Attention sits below
+  // waiting (waiting blocks work) and above error (attention is
+  // persistent; error is transient). It carries the real event wording
+  // as its caption — never a generic fake — and clears when the user
+  // acts on it or after 10 minutes. Transient accents
   // (never states): a per-word pulse while speaking (Piece 6,
   // onboundary) and a short "task done" pop when a turn completes
   // successfully.
@@ -108,6 +115,14 @@ document.addEventListener("DOMContentLoaded", () => {
   let presenceDeviceWaiting = false;
   let presenceToolWaiting = false;
   let presenceDeviceOffline = false;
+  // Piece 9: null, or {kind:"reminder", reminderId, title} or
+  // {kind:"push", title, body}. Set only from real events (see
+  // setPresenceAttention); never invented.
+  let presenceAttention = null;
+  let presenceAttentionTimer = null;
+  // A due-reminder / push cue stops nagging after 10 minutes — the
+  // notification itself is still in the notification tray / Reminders.
+  const PRESENCE_ATTENTION_CLEAR_MS = 10 * 60 * 1000;
   // A paired device's live status counts as stale after 5 minutes — the
   // same threshold the Devices view uses for "bridge may be offline".
   const PRESENCE_OFFLINE_AFTER_MS = 5 * 60 * 1000;
@@ -121,21 +136,91 @@ document.addEventListener("DOMContentLoaded", () => {
     thinking: "Thinking…",
     speaking: "Speaking…",
     waiting: "Waiting for approval",
+    attention: "Reminder due",
     error: "Something went wrong",
     offline: "Device offline",
   };
+  function presenceAttentionCaption() {
+    // The actual event wording, truncated to ~48 chars so it fits the
+    // strip. Falls back to a plain label per kind — never invented text.
+    if (!presenceAttention) return PRESENCE_LABELS.attention;
+    const text = (presenceAttention.title || "").trim();
+    if (text) {
+      return text.length > 48 ? text.slice(0, 47).trimEnd() + "…" : text;
+    }
+    return presenceAttention.kind === "reminder" ? "Reminder due" : "Something needs you";
+  }
   function updatePresence() {
     if (!presenceEl) return;
     const state = isRecording ? "listening"
       : presenceSpeaking ? "speaking"
       : presenceThinking ? "thinking"
       : (presenceDeviceWaiting || presenceToolWaiting) ? "waiting"
+      : presenceAttention ? "attention"
       : presenceError ? "error"
       : presenceDeviceOffline ? "offline" : "idle";
     // A new turn cancels the "task done" celebration.
     if (state !== "idle") presenceEl.classList.remove("presence-done");
     presenceEl.setAttribute("data-state", state);
-    if (presenceStateEl) presenceStateEl.textContent = PRESENCE_LABELS[state];
+    if (presenceStateEl) {
+      presenceStateEl.textContent = state === "attention"
+        ? presenceAttentionCaption()
+        : PRESENCE_LABELS[state];
+    }
+    // Piece 9: the strip is a real control ONLY while attention is
+    // shown — otherwise it stays a plain status region.
+    if (state === "attention") {
+      presenceEl.setAttribute("role", "button");
+      presenceEl.setAttribute("tabindex", "0");
+      presenceEl.setAttribute("aria-label",
+        presenceAttention && presenceAttention.kind === "reminder"
+          ? "Reminder due — open reminders"
+          : "Jarvis has an update — tap to dismiss");
+    } else {
+      presenceEl.setAttribute("role", "status");
+      presenceEl.removeAttribute("tabindex");
+      presenceEl.removeAttribute("aria-label");
+    }
+  }
+  function setPresenceAttention(item) {
+    // Real events only: a due reminder from check-due, or a push the
+    // service worker forwarded while the app was open. Each new cue
+    // restarts the 10-minute auto-clear timer.
+    if (!item || (item.kind !== "reminder" && item.kind !== "push")) return;
+    presenceAttention = item;
+    if (presenceAttentionTimer) clearTimeout(presenceAttentionTimer);
+    presenceAttentionTimer = setTimeout(() => {
+      presenceAttention = null;
+      presenceAttentionTimer = null;
+      updatePresence();
+    }, PRESENCE_ATTENTION_CLEAR_MS);
+    updatePresence();
+  }
+  function clearPresenceAttention() {
+    presenceAttention = null;
+    if (presenceAttentionTimer) { clearTimeout(presenceAttentionTimer); presenceAttentionTimer = null; }
+    updatePresence();
+  }
+  function handlePresenceActivate() {
+    // Tapping the strip goes somewhere real — only when attention is
+    // shown (the handler no-ops otherwise). A reminder opens the
+    // Reminders tab; a push is simply acknowledged by clearing the cue.
+    if (!presenceAttention) return;
+    const item = presenceAttention;
+    clearPresenceAttention();
+    if (item.kind === "reminder") {
+      setLibraryTab("reminders");
+      showView("library");
+    }
+  }
+  if (presenceEl) {
+    presenceEl.addEventListener("click", handlePresenceActivate);
+    presenceEl.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        handlePresenceActivate();
+      }
+    });
   }
   function clearPresenceError() {
     presenceError = false;
@@ -1335,13 +1420,46 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Fire-and-forget: asks the server to notify about reminders that are
   // due. Never shows UI and never throws — a failure here is silent.
+  // Piece 9: reads the response (only when resp.ok; silent on a 503 /
+  // throttle / network error, as before). If the server actually
+  // push-notified a reminder, its first item lights the avatar's
+  // attention cue with the real reminder title — so the cue only ever
+  // fires for reminders that were really notified, never on a guess.
   async function checkDueReminders() {
     if (!meState.authenticated) return;
     try {
-      await apiFetch("/api/notifications/check-due", { method: "POST" });
+      const resp = await apiFetch("/api/notifications/check-due", { method: "POST" });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const notified = Array.isArray(data.notified) ? data.notified : [];
+      if (notified.length > 0) {
+        const first = notified[0];
+        setPresenceAttention({ kind: "reminder", reminderId: first.id, title: first.title || "" });
+      }
     } catch (_) {
       /* Silent — due checks must never disturb chat or any other view. */
     }
+  }
+
+  // Piece 9: a push that arrives while the Companion is open also lights
+  // the avatar — the service worker forwards the payload to this page
+  // (see service-worker.js "push" handler). A reminder push carries its
+  // reminder_id and the notification body as its title; any other push
+  // is a plain update. "jarvis-push-acted" means the user tapped or
+  // dismissed the notification, so the cue clears.
+  if ("serviceWorker" in navigator && navigator.serviceWorker) {
+    navigator.serviceWorker.addEventListener("message", (event) => {
+      const data = (event && event.data) || {};
+      if (data.type === "jarvis-push") {
+        if (data.reminder_id) {
+          setPresenceAttention({ kind: "reminder", reminderId: data.reminder_id, title: data.body || "" });
+        } else {
+          setPresenceAttention({ kind: "push", title: data.body || "", body: data.body || "" });
+        }
+      } else if (data.type === "jarvis-push-acted") {
+        clearPresenceAttention();
+      }
+    });
   }
 
   if (notificationsEnableBtn) notificationsEnableBtn.addEventListener("click", enableNotifications);
@@ -1391,6 +1509,11 @@ document.addEventListener("DOMContentLoaded", () => {
   // view — a light refresh every 60s (see refreshPresenceSignals).
   refreshPresenceSignals();
   setInterval(refreshPresenceSignals, 60000);
+  // Piece 9: also re-check due reminders every 60s so the avatar's
+  // attention cue fires while the app sits open. check-due is throttled
+  // server-side to 1 call per 30s, so a 60s tick is safe; it stays
+  // fire-and-forget and silent on failure.
+  setInterval(checkDueReminders, 60000);
 
   // The wizard must force-appear whenever a step is pending — including
   // after a back-forward-cache restore or a tab switch, which do not
@@ -2214,6 +2337,11 @@ document.addEventListener("DOMContentLoaded", () => {
       const panel = document.getElementById("library-panel-" + t);
       if (panel) panel.style.display = t === tab ? "block" : "none";
     });
+    // Piece 9: opening Reminders through any path acknowledges a
+    // reminder attention cue — the user is now looking at the reminders.
+    if (tab === "reminders" && presenceAttention && presenceAttention.kind === "reminder") {
+      clearPresenceAttention();
+    }
     loadLibraryTab(tab);
   }
 

@@ -144,13 +144,16 @@
               <button id="cancel-voice-btn" class="btn-cancel-voice">Cancel</button>
             </div>
 
-            <!-- Companion presence (Piece 5 + 6): a living avatar that reflects
+            <!-- Companion presence (Piece 5 + 6 + 7 + 9): a living avatar that reflects
                  Jarvis's real state only — idle / listening / thinking /
-                 speaking / error. Pure CSS/SVG, no images; the state comes
+                 speaking / waiting / attention / error / offline. Pure CSS/SVG, no images; the state comes
                  from a data-state attribute set by app.js from actual
                  Companion state. Piece 6 adds word-timed core pulses while
                  speaking and a brief "task done" pop on a completed turn.
-                 Pinned above the chat stream, never blocking input. -->
+                 Piece 9 adds attention: a due reminder or an arriving push
+                 lights the avatar with the real event wording, and tapping
+                 the strip opens the Reminders tab (reminder) or dismisses
+                 it (push). Pinned above the chat stream, never blocking input. -->
             <div id="companion-presence" class="presence" data-state="idle" role="status" aria-live="polite">
               <div class="presence-avatar" aria-hidden="true">
                 <svg class="presence-svg" width="56" height="56" viewBox="0 0 56 56" fill="none" role="img" aria-label="Jarvis avatar">

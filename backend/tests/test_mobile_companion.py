@@ -57,9 +57,9 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v8: Piece 8 push notifications — bump on each shell change
+    # Caches app shell (v9: Piece 9 proactive presence — bump on each shell change
     # so the new shell reaches users instead of the old cached one).
-    assert "jarvis-mobile-v8" in sw_code
+    assert "jarvis-mobile-v9" in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -70,6 +70,14 @@ def test_mobile_service_worker_served(client):
     assert 'addEventListener("push"' in sw_code
     assert 'addEventListener("notificationclick"' in sw_code
     assert "showNotification" in sw_code
+
+    # Piece 9: a push is also forwarded to open Companion tabs (avatar
+    # attention cue), and acting on / dismissing a notification clears it.
+    assert "postMessage" in sw_code
+    assert "jarvis-push" in sw_code
+    assert "jarvis-push-acted" in sw_code
+    assert 'addEventListener("notificationclose"' in sw_code
+    assert "reminder_id" in sw_code
 
 
 def test_mobile_css_responsive_design(client):
@@ -774,3 +782,109 @@ def test_mobile_companion_presence_phase7_css(client):
     # block switches off .presence-ring, which the waiting pulse targets.
     reduced = css.split("prefers-reduced-motion")[1]
     assert ".presence-ring" in reduced
+
+
+def test_mobile_companion_presence_phase9_js(client):
+    """Verify the Piece 9 presence wiring in app.js: a distinct attention
+    state for due reminders / arriving pushes, driven only by real
+    events — the check-due response and the service worker's forwarded
+    push — with the real event wording as its caption, a tap that goes
+    somewhere real, and a 10-minute auto-clear."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    # Attention data + setters: null or {kind, reminderId/title} /
+    # {kind:"push", title, body}; 10-minute auto-clear, restarted per set.
+    assert "presenceAttention" in js
+    assert "setPresenceAttention" in js
+    assert "clearPresenceAttention" in js
+    assert "presenceAttentionTimer" in js
+    assert "PRESENCE_ATTENTION_CLEAR_MS" in js
+    assert "10 * 60 * 1000" in js
+    assert '"attention"' in js
+    assert "presenceAttentionCaption" in js
+    # Dynamic caption: the real event wording, truncated to ~48 chars;
+    # plain fallbacks per kind — never invented text.
+    assert "Reminder due" in js
+    assert "Something needs you" in js
+    assert "48" in js
+    assert "PRESENCE_LABELS" in js
+
+    # Priority order in the updater: listening > speaking > thinking >
+    # waiting > attention > error > offline > idle. Attention sits below
+    # waiting (waiting blocks work) and above error (attention is
+    # persistent; error is transient).
+    updater = js.split("function updatePresence()")[1].split("function clearPresenceError")[0]
+    order = ['"listening"', '"speaking"', '"thinking"', '"waiting"', '"attention"', '"error"', '"offline"', '"idle"']
+    positions = [updater.index(s) for s in order]
+    assert positions == sorted(positions)
+
+    # Trigger 1 — check-due reads the response: only when resp.ok, only
+    # a non-empty notified array lights the cue, from the first item.
+    assert "checkDueReminders" in js
+    check_due = js.split("async function checkDueReminders()")[1].split("if (notificationsEnableBtn)")[0]
+    assert "resp.ok" in check_due
+    assert "data.notified" in check_due
+    assert "setPresenceAttention" in check_due
+    assert 'kind: "reminder"' in check_due
+    assert "notified[0]" in check_due
+    # And it runs on the 60s tick alongside the presence-signals refresh.
+    assert "setInterval(checkDueReminders, 60000)" in js
+    assert "setInterval(refreshPresenceSignals, 60000)" in js
+
+    # Trigger 2 — push while open: the service-worker "message" listener
+    # sets attention (reminder_id -> reminder kind with the payload body
+    # as title; otherwise push kind) and clears it on "jarvis-push-acted".
+    assert "serviceWorker" in js
+    assert 'addEventListener("message"' in js
+    assert "jarvis-push" in js
+    assert "jarvis-push-acted" in js
+    assert "reminder_id" in js
+
+    # Tap goes somewhere real: the strip is a button only while attention
+    # is shown (click + Enter/Space); a reminder opens the Reminders tab,
+    # a push is acknowledged by clearing the cue.
+    assert 'setAttribute("role", "button")' in js
+    assert '"Reminder due — open reminders"' in js
+    assert 'presenceEl.addEventListener("click"' in js
+    assert 'ev.key === "Enter"' in js
+    assert 'setLibraryTab("reminders")' in js
+    assert 'showView("library")' in js
+    # Opening the Reminders tab through any path clears a reminder cue.
+    tab_fn = js.split("function setLibraryTab(tab)")[1].split("function loadLibraryTab(tab)")[0]
+    assert "clearPresenceAttention" in tab_fn
+
+
+def test_mobile_companion_presence_phase9_css(client):
+    """Verify the Piece 9 presence styles: a gentle accent attention
+    state, distinct from waiting's amber pulse and thinking's rotating
+    orbit, tappable only in this state, and covered by reduced motion."""
+    res = client.get("/mobile/style.css")
+    assert res.status_code == 200
+    css = res.text
+
+    assert '.presence[data-state="attention"]' in css
+    attention_section = css.split('.presence[data-state="attention"]', 1)[1].split("/* Word-timed")[0]
+    # Tappable only in this state.
+    assert "cursor: pointer" in attention_section
+    # Slow soft outer-ring pulse in accent (2.8s — slower than waiting's
+    # 2.2s amber pulse) and a slow core breathe; no new keyframes.
+    assert '.presence[data-state="attention"] .presence-ring-outer' in css
+    assert "2.8s" in attention_section
+    assert "presence-ring-pulse" in attention_section
+    assert "presence-breathe" in attention_section
+    assert "var(--accent)" in attention_section
+    # Orbit dot VISIBLE but NOT rotating — a steady dot, unlike
+    # thinking's rotating orbit.
+    assert '.presence[data-state="attention"] .presence-orbit' in css
+    assert "opacity: 1" in attention_section
+    assert "presence-rotate" not in attention_section
+    # Caption in accent.
+    assert '.presence[data-state="attention"] .presence-state' in css
+    # Reduced motion: the attention animations target .presence-ring /
+    # .presence-core / .presence-orbit, all switched off by the block.
+    reduced = css.split("prefers-reduced-motion")[1]
+    assert ".presence-ring" in reduced
+    assert ".presence-core" in reduced
+    assert ".presence-orbit" in reduced

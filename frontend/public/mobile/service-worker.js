@@ -1,5 +1,5 @@
 // Jarvis Mobile Companion Service Worker
-const CACHE_NAME = "jarvis-mobile-v8";
+const CACHE_NAME = "jarvis-mobile-v9";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -116,6 +116,10 @@ self.addEventListener("fetch", (event) => {
 // Piece 8: proactive push notifications (Phase 1 — reminders only).
 // The server sends JSON {title, body, tag, url, type, reminder_id};
 // anything else falls back to plain text, then to a default body.
+// Piece 9: after showing the notification, the payload is also
+// postMessage'd to any open Companion tab so the avatar lights its
+// attention cue while the app is open — the in-app echo of this push.
+// A closed tab still gets the notification above; an open one gets both.
 self.addEventListener("push", (event) => {
   let data = {};
   if (event.data) {
@@ -127,12 +131,25 @@ self.addEventListener("push", (event) => {
   }
   const body = data.body || "Jarvis has an update for you.";
   event.waitUntil(
-    self.registration.showNotification("Jarvis", {
-      body: body,
-      tag: data.tag || "jarvis",
-      data: { url: (data.url || "/mobile/"), type: data.type || "update" },
-      requireInteraction: false,
-    })
+    (async () => {
+      await self.registration.showNotification("Jarvis", {
+        body: body,
+        tag: data.tag || "jarvis",
+        data: { url: (data.url || "/mobile/"), type: data.type || "update", reminder_id: data.reminder_id || null },
+        requireInteraction: false,
+      });
+      const clientList = await clients.matchAll({ type: "window", includeUncontrolled: true });
+      for (const client of clientList) {
+        client.postMessage({
+          type: "jarvis-push",
+          title: data.title || "Jarvis",
+          body: body,
+          url: (data.url || "/mobile/"),
+          type: data.type || "update",
+          reminder_id: data.reminder_id || null,
+        });
+      }
+    })()
   );
 });
 
@@ -144,9 +161,26 @@ self.addEventListener("notificationclick", (event) => {
   event.waitUntil(
     clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
-        if (client.url.includes("/mobile/")) return client.focus();
+        if (client.url.includes("/mobile/")) {
+          // Piece 9: the user acted on the notification — clear the
+          // avatar's attention cue in the open Companion.
+          client.postMessage({ type: "jarvis-push-acted" });
+          return client.focus();
+        }
       }
       return clients.openWindow(url);
+    })
+  );
+});
+
+// Piece 9: dismissing a notification also clears the avatar's
+// attention cue in any open Companion tab.
+self.addEventListener("notificationclose", (event) => {
+  event.waitUntil(
+    clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        client.postMessage({ type: "jarvis-push-acted" });
+      }
     })
   );
 });
