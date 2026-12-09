@@ -767,12 +767,15 @@ textarea.settings-input {
   cursor: pointer;
 }
 
-/* Companion presence (Piece 5): a living avatar in the Chat view.
+/* Companion presence (Piece 5 + 6): a living avatar in the Chat view.
    Pure CSS/SVG — no images. The avatar evolves the header .logo-orb
    motif (same radial gradient). Its state comes from a data-state
    attribute set by app.js from real Companion state only:
-   idle / listening / thinking / speaking. Pinned above the chat stream
-   (flex: none), never blocking input or messages. */
+   idle / listening / thinking / speaking / error. Pinned above the chat
+   stream (flex: none), never blocking input or messages. Piece 6 adds
+   two transient accents (classes, not states): .presence-word, a short
+   core pop per spoken word, and .presence-done, a brief celebration
+   when a chat turn completes successfully. */
 .presence {
   display: flex;
   align-items: center;
@@ -887,6 +890,41 @@ textarea.settings-input {
   color: var(--success);
 }
 
+/* Error (Piece 6): the last chat request failed (timeout, Gemini error,
+   network). Muted on purpose: rings dim, core loses its glow, caption
+   in danger red. Set only by a real failure, never by a user stop. */
+.presence[data-state="error"] .presence-ring-outer,
+.presence[data-state="error"] .presence-ring-mid {
+  opacity: 0.15;
+}
+.presence[data-state="error"] .presence-core {
+  animation: none;
+  filter: none;
+  opacity: 0.55;
+}
+.presence[data-state="error"] .presence-state {
+  color: var(--danger);
+}
+
+/* Word-timed speaking (Piece 6): one short core pop per spoken word,
+   driven by SpeechSynthesis onboundary events in app.js. A transient
+   class on top of the speaking state — if the browser never fires
+   onboundary, the base speaking rhythm above still runs. Placed after
+   the state rules so it wins on equal specificity. */
+.presence.presence-word .presence-core {
+  animation: presence-word-pulse 0.18s ease-out;
+}
+
+/* "Task done" (Piece 6): a brief, subtle celebration when a chat turn
+   completes successfully — one core pop plus one outward ring pulse,
+   then back to idle. Transient class only; a new turn clears it. */
+.presence.presence-done .presence-core {
+  animation: presence-done-pop 1.4s ease-out;
+}
+.presence.presence-done .presence-ring-outer {
+  animation: presence-ring-pulse 1.4s ease-out;
+}
+
 @keyframes presence-breathe {
   from { transform: scale(1); }
   to { transform: scale(1.08); }
@@ -906,6 +944,19 @@ textarea.settings-input {
   25% { transform: scale(1.22); }
   50% { transform: scale(0.96); }
   75% { transform: scale(1.14); }
+}
+
+@keyframes presence-word-pulse {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.3); }
+  100% { transform: scale(1); }
+}
+
+@keyframes presence-done-pop {
+  0% { transform: scale(1); }
+  25% { transform: scale(1.2); }
+  60% { transform: scale(1.05); }
+  100% { transform: scale(1); }
 }
 
 @media (prefers-reduced-motion: reduce) {

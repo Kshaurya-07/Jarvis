@@ -57,9 +57,9 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v5: Piece 5 Companion presence — bump on each shell change
+    # Caches app shell (v6: Piece 6 presence expressions — bump on each shell change
     # so the new shell reaches users instead of the old cached one).
-    assert "jarvis-mobile-v5" in sw_code
+    assert "jarvis-mobile-v6" in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -528,10 +528,11 @@ def test_mobile_companion_presence_states(client):
     assert "updatePresence" in js
     assert "presenceThinking" in js
     assert "presenceSpeaking" in js
+    assert "presenceError" in js
     assert "PRESENCE_LABELS" in js
-    for label in ("Ready", "Listening…", "Thinking…", "Speaking…"):
+    for label in ("Ready", "Listening…", "Thinking…", "Speaking…", "Something went wrong"):
         assert label in js
-    for state in ('"listening"', '"speaking"', '"thinking"', '"idle"'):
+    for state in ('"listening"', '"speaking"', '"thinking"', '"error"', '"idle"'):
         assert state in js
     assert 'setAttribute("data-state"' in js
 
@@ -580,3 +581,59 @@ def test_mobile_companion_presence_css(client):
     # Reduced motion: the avatar stays static.
     assert "prefers-reduced-motion" in css
     assert ".presence-ring" in css.split("prefers-reduced-motion")[1]
+
+
+def test_mobile_companion_presence_phase2_js(client):
+    """Verify the Piece 6 presence wiring in app.js: word-timed speaking
+    pulses, a brief "task done" celebration on a completed turn, and a
+    distinct error state driven by real chat failures only."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    # Word-timed speaking: onboundary pulses the core per spoken word.
+    assert "utterance.onboundary" in js
+    assert "pulsePresenceWord" in js
+    assert "presence-word" in js
+    assert 'event.name === "word"' in js
+    # Honest scope: word-timed only — never claimed as waveform lip-sync.
+    assert "NOT waveform" in js
+    assert "waveform lip-sync" in js
+    # The base speaking rhythm is still there as the fallback when a
+    # browser never fires onboundary (the comment says so explicitly).
+    assert "never freezes" in js
+
+    # "Task done": a short celebration when a turn completes; if the reply
+    # is spoken, it fires when speaking ends instead.
+    assert "showPresenceDone" in js
+    assert "presence-done" in js
+    assert "presenceDoneAfterSpeaking" in js
+
+    # Error state: set only by a real failed chat request. A user stop
+    # (AbortError) is not a failure, so it never sets the error state.
+    assert "setPresenceError" in js
+    assert "clearPresenceError" in js
+    assert "Something went wrong" in js
+    abort_branch = js.split('"AbortError"')[1].split("} else if")[0]
+    assert "setPresenceError" not in abort_branch
+
+
+def test_mobile_companion_presence_phase2_css(client):
+    """Verify the Piece 6 presence styles: a muted error state, a per-word
+    pulse, and a "task done" pop — all disabled under reduced motion."""
+    res = client.get("/mobile/style.css")
+    assert res.status_code == 200
+    css = res.text
+
+    # Error state: muted rings/core, caption in danger red.
+    assert '.presence[data-state="error"]' in css
+    assert ".presence-word" in css
+    assert ".presence-done" in css
+    for keyframes in ("presence-word-pulse", "presence-done-pop"):
+        assert f"@keyframes {keyframes}" in css
+    # Reduced motion: the new transient animations are off too — the
+    # reduced-motion block already switches off .presence-core and
+    # .presence-ring, which the word/done animations target.
+    reduced = css.split("prefers-reduced-motion")[1]
+    assert ".presence-core" in reduced
+    assert ".presence-ring" in reduced

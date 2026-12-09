@@ -82,27 +82,80 @@ document.addEventListener("DOMContentLoaded", () => {
   let recognitionInstance = null;
   let isRecording = false;
 
-  // Companion presence (Piece 5): the avatar reflects real state only.
-  // Priority: listening > speaking > thinking > idle. Thinking is set by
-  // setOperationActive (a chat request in flight); speaking is set by the
-  // TTS utterance events in speakResponse; listening is isRecording.
+  // Companion presence (Piece 5 + 6): the avatar reflects real state only.
+  // Priority: listening > speaking > thinking > error > idle. Thinking is
+  // set by setOperationActive (a chat request in flight); speaking is set
+  // by the TTS utterance events in speakResponse; listening is
+  // isRecording; error is set only by a real failed chat request (never
+  // by a user stop) and clears on the next send or after a few seconds.
+  // Transient accents (never states): a per-word pulse while speaking
+  // (Piece 6, onboundary) and a short "task done" pop when a turn
+  // completes successfully.
   const presenceEl = document.getElementById("companion-presence");
   const presenceStateEl = document.getElementById("presence-state");
   let presenceThinking = false;
   let presenceSpeaking = false;
+  let presenceError = false;
+  let presenceErrorTimer = null;
+  let presenceDoneTimer = null;
+  let presenceWordTimer = null;
+  let presenceDoneAfterSpeaking = false;
   const PRESENCE_LABELS = {
     idle: "Ready",
     listening: "Listening…",
     thinking: "Thinking…",
     speaking: "Speaking…",
+    error: "Something went wrong",
   };
   function updatePresence() {
     if (!presenceEl) return;
     const state = isRecording ? "listening"
       : presenceSpeaking ? "speaking"
-      : presenceThinking ? "thinking" : "idle";
+      : presenceThinking ? "thinking"
+      : presenceError ? "error" : "idle";
+    // A new turn cancels the "task done" celebration.
+    if (state !== "idle") presenceEl.classList.remove("presence-done");
     presenceEl.setAttribute("data-state", state);
     if (presenceStateEl) presenceStateEl.textContent = PRESENCE_LABELS[state];
+  }
+  function clearPresenceError() {
+    presenceError = false;
+    if (presenceErrorTimer) { clearTimeout(presenceErrorTimer); presenceErrorTimer = null; }
+  }
+  function setPresenceError() {
+    // Real failure only — called from the send catch path, never for a
+    // user stop (AbortError). Softens back to idle after 8s so the avatar
+    // does not sit in error forever; the next send clears it too.
+    clearPresenceError();
+    presenceError = true;
+    updatePresence();
+    presenceErrorTimer = setTimeout(() => {
+      presenceError = false;
+      presenceErrorTimer = null;
+      updatePresence();
+    }, 8000);
+  }
+  function showPresenceDone() {
+    // Brief "task done" pop when a chat turn completes successfully.
+    // Only over idle (updatePresence clears it when a new turn starts).
+    if (!presenceEl || presenceError) return;
+    presenceEl.classList.remove("presence-done");
+    void presenceEl.offsetWidth;
+    presenceEl.classList.add("presence-done");
+    if (presenceDoneTimer) clearTimeout(presenceDoneTimer);
+    presenceDoneTimer = setTimeout(() => presenceEl.classList.remove("presence-done"), 1400);
+  }
+  function pulsePresenceWord() {
+    // One short core pulse per spoken word. Word-timed only — NOT
+    // waveform lip-sync: SpeechSynthesis gives us word boundaries, not
+    // audio samples. If the browser never fires onboundary, nothing
+    // breaks: the base speaking rhythm keeps the avatar moving.
+    if (!presenceEl) return;
+    presenceEl.classList.remove("presence-word");
+    void presenceEl.offsetWidth;
+    presenceEl.classList.add("presence-word");
+    if (presenceWordTimer) clearTimeout(presenceWordTimer);
+    presenceWordTimer = setTimeout(() => presenceEl.classList.remove("presence-word"), 220);
   }
 
   // Phase 11: In-Memory Session Token ONLY (Never stored in localStorage, cookies, or logs!)
@@ -1270,6 +1323,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // Setup AbortController for Stop/Pause control
     activeAbortController = new AbortController();
+    // A new send clears any stale error tint and any pending
+    // "task done" from the previous turn.
+    clearPresenceError();
+    presenceDoneAfterSpeaking = false;
     setOperationActive(true);
 
     try {
@@ -1302,7 +1359,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
       // Optional Text-to-Speech
       if (ttsToggle.checked && "speechSynthesis" in window && data.reply) {
+        // The reply will be spoken: celebrate when speaking ends.
+        presenceDoneAfterSpeaking = true;
         speakResponse(data.reply);
+      } else {
+        // No speech: celebrate the completed turn right away.
+        showPresenceDone();
       }
 
       // Check if any confirmation was requested
@@ -1314,8 +1376,10 @@ document.addEventListener("DOMContentLoaded", () => {
         // The request never got a response (network dropped / fetch timed
         // out). Same friendly wording as a 504 — never "Failed to fetch".
         appendMessage("assistant", "That took too long — please try again.");
+        setPresenceError();
       } else {
         appendMessage("assistant", `Error: ${err.message}`);
+        setPresenceError();
       }
     } finally {
       activeAbortController = null;
@@ -1358,8 +1422,10 @@ document.addEventListener("DOMContentLoaded", () => {
       window.speechSynthesis.cancel();
     }
     // Cancelling speech ends the speaking state even if the utterance
-    // onend event does not fire.
+    // onend event does not fire. A cancelled reply is not a completed
+    // turn, so no "task done" celebration for it either.
     presenceSpeaking = false;
+    presenceDoneAfterSpeaking = false;
     updatePresence();
     try {
       await apiFetch("/api/remote/stop", { method: "POST" });
@@ -1579,12 +1645,25 @@ document.addEventListener("DOMContentLoaded", () => {
       presenceSpeaking = true;
       updatePresence();
     };
+    // Word-timed speaking (Piece 6): onboundary fires per word as the
+    // reply is spoken — pulse the core on each word. This is word-timed,
+    // NOT waveform lip-sync (SpeechSynthesis exposes no audio samples).
+    // Browsers that never fire onboundary simply keep the base speaking
+    // rhythm, so the avatar never freezes mid-sentence.
+    utterance.onboundary = (event) => {
+      if (event && event.name === "word") pulsePresenceWord();
+    };
     utterance.onend = () => {
       presenceSpeaking = false;
       updatePresence();
+      if (presenceDoneAfterSpeaking) {
+        presenceDoneAfterSpeaking = false;
+        showPresenceDone();
+      }
     };
     utterance.onerror = () => {
       presenceSpeaking = false;
+      presenceDoneAfterSpeaking = false;
       updatePresence();
     };
     window.speechSynthesis.speak(utterance);
