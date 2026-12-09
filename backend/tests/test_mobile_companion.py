@@ -57,10 +57,11 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v10: Piece 10 laptop-to-phone actions — bump on each shell change
-    # so the new shell reaches users instead of the old cached one).
-    assert "jarvis-mobile-v10" in sw_code
-    assert "jarvis-mobile-v9" not in sw_code
+    # Caches app shell (v11: Piece 11 tablet as a command source + the
+    # linked-banner TDZ fix — bump on each shell change so the new shell
+    # reaches users instead of the old cached one).
+    assert "jarvis-mobile-v11" in sw_code
+    assert "jarvis-mobile-v10" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -972,3 +973,139 @@ def test_mobile_companion_piece10_phone_commands(client):
     assert "/api/commands?status=pending_confirmation&limit=1" in presence
     assert "device_id" not in presence
     assert "deviceId" not in presence
+
+
+def test_mobile_companion_piece11_tablet_command_source(client):
+    """Verify Piece 11 (Universal Phase 3 — tablet as a command source):
+    tablets are detected as their own device kind (iPad, iPadOS 13+
+    as Mac, Android without Mobi), the link flow defaults to "My
+    Tablet", and the companion menu labels + capability note follow
+    the SELECTED TARGET's device_type (tablet/phone/neutral) while the
+    menu list itself is still decided by the target's app_version
+    alone. The server remains the source of truth for what a command
+    may do — these are UI wording hooks only."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    # guessDeviceType: tablet branches, phone kept, laptop fallback.
+    guess = js.split("function guessDeviceType()")[1].split("function updateLinkedBanner()")[0]
+    assert '/iPad/i.test(ua)' in guess
+    assert '/Macintosh/i.test(ua)' in guess
+    assert 'navigator.maxTouchPoints > 1' in guess
+    assert '/Android/i.test(ua)' in guess
+    assert '/Mobi/i.test(ua)' in guess
+    assert '/iPhone|iPod/i.test(ua)' in guess
+    assert '"tablet"' in guess
+    assert '"phone"' in guess
+    assert '"laptop"' in guess
+    assert "catch" in guess
+
+    # linkThisDevice: "My Tablet" default for tablets, phone/laptop kept.
+    assert '"My Tablet"' in js
+    assert '"My Phone"' in js
+    assert '"My Laptop"' in js
+    link = js.split("async function linkThisDevice()")[1].split("async function unlinkThisBrowser()")[0]
+    assert "deviceType === \"tablet\" ? \"My Tablet\"" in link
+    assert "device_type: deviceType" in link
+
+    # Companion labels are derived from the selected target's
+    # device_type — never hardcoded to the sender's kind, and the menu
+    # list is untouched (app_version still decides it).
+    assert "function companionLabelText(label)" in js
+    assert "selectedTargetDevice().device_type" in js or "target.device_type" in js
+    # The tablet/device wording is produced by replacing the phone
+    # wording in the base label at runtime — assert the replace calls.
+    assert '.replace(/the phone/g, "the tablet")' in js
+    assert '.replace(/this phone/g, "this tablet")' in js
+    assert '.replace(/the phone/g, "the device")' in js
+    assert '.replace(/this phone/g, "this device")' in js
+    assert "companionLabelText(c.label)" in js
+    assert "function activeCommandTypes()" in js
+    assert "isCompanionTarget() ? PHONE_COMMAND_TYPES : DEVICE_COMMAND_TYPES" in js
+    # Base phone labels still exist as the phone-target wording.
+    assert "Set a reminder on this phone" in js
+    assert "Show a notification on this phone" in js
+    assert "Open a view on this phone" in js
+    assert "Ping — check the phone is reachable" in js
+
+    # Capability note: dynamic per target kind, capability list text
+    # itself unchanged, set in buildCommandTypeOptions.
+    build = js.split("function buildCommandTypeOptions()")[1].split("buildCommandTypeOptions();")[0]
+    assert "commandPhoneNote.textContent" in build
+    assert '"This tablet"' in build
+    assert '"This phone"' in build
+    assert '"This device"' in build
+    assert "can only: set reminders, show notifications, open views, ping" in build
+    assert "no app launching or system changes" in build
+
+    # Served HTML still carries the phone default as the pre-JS text.
+    html_res = client.get("/mobile/")
+    assert html_res.status_code == 200
+    assert 'id="command-phone-note"' in html_res.text
+    assert "This phone can only: set reminders, show notifications, open views, ping" in html_res.text
+
+
+def test_mobile_companion_linked_banner_no_tdz(client):
+    """Regression test (Piece 11): the linked-device banner/poller resume
+    must not throw a ReferenceError on load.
+
+    app.js is one DOMContentLoaded callback. Piece 4 called
+    updateLinkedBanner() / startLinkedPoller() mid-init, BEFORE the
+    `const linkedDeviceBanner` and `let linkedPollTimer` declarations
+    they touch — a temporal-dead-zone ReferenceError that aborted the
+    rest of init (sidebar/menu wiring, Devices wiring, deep links)
+    on every page load. The calls now run last, after every
+    declaration. This test pins that ordering: the single init-time
+    call pair must come AFTER both declarations, and the pointer
+    comment at the old call site must explain why.
+    """
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    decl_banner = js.index('const linkedDeviceBanner = document.getElementById("linked-device-banner")')
+    decl_timer = js.index("let linkedPollTimer = null;")
+    resume = js.index("// Resume a linked Companion (lock-and-key) after a reload")
+    # The init-time pair occurs exactly once, at the end of the handler.
+    assert js.count("updateLinkedBanner();\n  startLinkedPoller();") == 1
+    assert decl_banner < resume
+    assert decl_timer < resume
+    # The resume block is the pair, and it sits after the declarations.
+    resume_block = js[resume:resume + 600]
+    assert "updateLinkedBanner();" in resume_block
+    assert "startLinkedPoller();" in resume_block
+    # The old call site now carries a pointer, not the calls.
+    assert "see the end of this handler" in js
+    assert "temporal dead zone" in js
+
+
+def test_mobile_companion_tablet_layout_hooks(client):
+    """Verify Piece 11 (tablet layout): the served CSS carries the
+    tablet-width hooks the layout was verified against by rendering
+    (820x1180, 1024x768, 1180x820 — no overlap, no clipped input, no
+    horizontal overflow). The drawer below 1024px, the persistent rail
+    at/above it, and the chat input bar / presence strip must stay.
+    """
+    res = client.get("/mobile/style.css")
+    assert res.status_code == 200
+    css = res.text
+
+    # Sidebar as an overlay drawer below 1024px (tablet portrait + phone).
+    assert "@media (max-width: 1023px)" in css
+    drawer = css.split("@media (max-width: 1023px)")[1].split("@media")[0]
+    assert "#sidebar" in drawer
+    assert "translateX(-100%)" in drawer
+    assert "body.sidebar-open #sidebar" in drawer
+    assert "#menu-btn" in drawer
+    # Rail on desktop (1024px and up) — the sidebar rule outside the
+    # drawer block keeps its fixed width.
+    assert "#sidebar" in css
+    assert "width: 264px" in css or "width:264px" in css
+    # Chat input bar and presence strip selectors exist (rendered and
+    # checked at tablet widths; the test pins the hooks, the render
+    # proved the layout).
+    assert ".app-footer" in css
+    assert ".presence" in css
+    # No horizontal overflow at tablet widths is a render property, not
+    # a string — the render evidence lives with the Piece 11 report.

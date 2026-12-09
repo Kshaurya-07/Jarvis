@@ -667,10 +667,11 @@ def test_linked_browser_receives_and_reports_ping(client, cloud):
 
 # --- Piece 10: laptop-to-phone commands (Universal Phase 2) ---
 
-def _approved_companion(client, user: UserIdentity, name: str = "My Phone"):
+def _approved_companion(client, user: UserIdentity, name: str = "My Phone",
+                       device_type: str = "phone"):
     """Link + approve a Companion browser; returns (device_id, secret)."""
     code = _pairing_code(client, user)
-    linked = _link_device(client, user, code, name=name, device_type="phone")
+    linked = _link_device(client, user, code, name=name, device_type=device_type)
     assert linked.status_code == 201, linked.text
     data = linked.json()
     res = client.post(f"/api/devices/{data['device_id']}/approve",
@@ -873,3 +874,114 @@ def test_device_send_gated_create_reminder_pending_confirmation(client, cloud):
     res = client.get("/api/devices/commands/pending",
                      headers=_device_headers(comp_id, comp_secret))
     assert [c["command_id"] for c in res.json()["commands"]] == [cid]
+
+
+# --- Piece 11: tablet as a command source (Universal Phase 3) ---
+# The backend already accepts "tablet" in DEVICE_TYPES and /api/devices/link
+# sets app_version server-side to "companion-web-1.0" for any linked
+# browser, so a tablet Companion resolves to kind "companion" via
+# target_kind_for_device() (app_version-based, never device_type-based).
+# These tests pin that: a tablet links, lists, and receives exactly the
+# phone allowlist — no laptop-only commands — over both enqueue paths.
+
+
+def test_link_tablet_companion_device_happy_path(client, cloud):
+    """Link a device with device_type "tablet" end to end: pending, then
+    approved; the devices list shows device_type "tablet" and app_version
+    "companion-web-1.0", and the secret is never in the list."""
+    code = _pairing_code(client, USER_A)
+    res = _link_device(client, USER_A, code, name="My Tablet", device_type="tablet")
+    assert res.status_code == 201, res.text
+    data = res.json()
+    assert data["status"] == "pending"
+    assert data["device_type"] == "tablet"
+    assert data["device_secret"]
+    device_id = data["device_id"]
+    res = client.get("/api/devices", headers=_auth_headers(USER_A))
+    assert res.status_code == 200
+    devices = res.json()
+    assert len(devices) == 1
+    assert devices[0]["device_id"] == device_id
+    assert devices[0]["device_type"] == "tablet"
+    assert devices[0]["app_version"] == "companion-web-1.0"
+    assert "device_secret" not in res.text
+    assert data["device_secret"] not in res.text
+    # Pending devices cannot poll for commands yet.
+    res = client.get("/api/devices/commands/pending",
+                     headers=_device_headers(device_id, data["device_secret"]))
+    assert res.status_code == 403
+    # Approve on the generating device: now it can poll.
+    res = client.post(f"/api/devices/{device_id}/approve", headers=_auth_headers(USER_A))
+    assert res.status_code == 200
+    assert res.json()["device_type"] == "tablet"
+    res = client.get("/api/devices/commands/pending",
+                     headers=_device_headers(device_id, data["device_secret"]))
+    assert res.status_code == 200
+    assert res.json()["commands"] == []
+
+
+def test_enqueue_to_tablet_companion_phone_allowlist_only(client, cloud):
+    """A tablet Companion target is kind "companion" (app_version-based):
+    phone-allowlist commands are accepted, laptop-only ones are 400 —
+    exactly like a phone Companion, even though the sender is a user JWT
+    and the target is a tablet, not a phone."""
+    did, _ = _approved_companion(client, USER_A, name="My Tablet",
+                                device_type="tablet")
+    # Phone-allowlist command, gated like on a phone.
+    res = _enqueue(client, USER_A, did, "create_reminder",
+                   {"title": "Call mum", "due_time": "tomorrow 9am"})
+    assert res.status_code == 201, res.text
+    assert res.json()["status"] == "pending_confirmation"
+    assert res.json()["requires_confirmation"] is True
+    # Laptop-only commands are rejected and name the phone actions.
+    res = _enqueue(client, USER_A, did, "open_application", {"app_name": "notepad"})
+    assert res.status_code == 400
+    assert "ping" in res.text and "show_notification" in res.text
+    res = _enqueue(client, USER_A, did, "capture_screenshot")
+    assert res.status_code == 400
+    assert "open_view" in res.text
+    # Other phone-allowlist commands queue normally.
+    res = _enqueue(client, USER_A, did, "show_notification",
+                   {"title": "Hi tablet", "body": "From your laptop"})
+    assert res.status_code == 201, res.text
+    assert res.json()["status"] == "queued"
+
+
+def test_device_send_bridge_to_tablet_companion(client, cloud):
+    """Piece 10 reverse relay, tablet target: an approved laptop bridge
+    addresses a tablet Companion by device_id and by device_name; the
+    tablet polls and sees both, and a gated create_reminder stays
+    pending_confirmation until the user confirms it."""
+    bridge_id, bridge_secret = _approved_device(client, USER_A, name="Laptop")
+    tab_id, tab_secret = _approved_companion(client, USER_A, name="My Tablet",
+                                            device_type="tablet")
+    # Address by device_id.
+    res = _device_send(client, bridge_id, bridge_secret, {
+        "device_id": tab_id, "command_type": "show_notification",
+        "arguments": {"title": "Hi from laptop"}})
+    assert res.status_code == 201, res.text
+    assert res.json()["status"] == "queued"
+    assert res.json()["device_id"] == tab_id
+    # Address by exact device_name.
+    res = _device_send(client, bridge_id, bridge_secret, {
+        "device_name": "My Tablet", "command_type": "open_view",
+        "arguments": {"view": "chat"}})
+    assert res.status_code == 201, res.text
+    assert res.json()["device_id"] == tab_id
+    # Gated reminder via the device-auth send endpoint.
+    res = _device_send(client, bridge_id, bridge_secret, {
+        "device_id": tab_id, "command_type": "create_reminder",
+        "arguments": {"title": "Water plants", "due_time": "tonight 8pm"}})
+    assert res.status_code == 201, res.text
+    assert res.json()["status"] == "pending_confirmation"
+    # The tablet polls: only the two queued commands arrive.
+    res = client.get("/api/devices/commands/pending",
+                     headers=_device_headers(tab_id, tab_secret))
+    assert [c["command_type"] for c in res.json()["commands"]] == [
+        "show_notification", "open_view"]
+    # Laptop-only type via the send endpoint is still rejected.
+    res = _device_send(client, bridge_id, bridge_secret, {
+        "device_id": tab_id, "command_type": "open_application",
+        "arguments": {"app_name": "notepad"}})
+    assert res.status_code == 400
+    assert "show_notification" in res.text

@@ -1526,9 +1526,10 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   // A linked Companion (lock-and-key) resumes receiving relayed commands
-  // after a reload: show its banner and restart the poller.
-  updateLinkedBanner();
-  startLinkedPoller();
+  // after a reload — see the end of this handler: updateLinkedBanner()
+  // and startLinkedPoller() must run AFTER the linked-device element
+  // refs and linkedPollTimer are declared below, or the call throws a
+  // ReferenceError (temporal dead zone) and aborts the rest of init.
 
   // Load saved gateway URL on initialization (non-sensitive host config)
   if (remoteGatewayUrlInput) {
@@ -3042,8 +3043,19 @@ document.addEventListener("DOMContentLoaded", () => {
     try { localStorage.removeItem(LINKED_DEVICE_KEY); } catch (_) {}
   }
 
+  // Piece 11 (Universal Phase 3): tablets are their own kind — an
+  // iPad used to be mis-detected as a phone. iPadOS 13+ reports as
+  // Macintosh in the UA, but still has touch, so a Mac UA with
+  // touch points is a tablet; Android without "Mobi" is a tablet too.
   function guessDeviceType() {
-    try { return /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent || "") ? "phone" : "laptop"; } catch (_) { return "laptop"; }
+    try {
+      const ua = navigator.userAgent || "";
+      if (/iPad/i.test(ua)) return "tablet";
+      if (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1) return "tablet";
+      if (/Android/i.test(ua)) return /Mobi/i.test(ua) ? "phone" : "tablet";
+      if (/iPhone|iPod/i.test(ua)) return "phone";
+      return "laptop";
+    } catch (_) { return "laptop"; }
   }
 
   function updateLinkedBanner() {
@@ -3096,7 +3108,8 @@ document.addEventListener("DOMContentLoaded", () => {
       if (linkDeviceStatus) linkDeviceStatus.textContent = "Enter the 6-digit code shown on your other device.";
       return;
     }
-    const name = (linkDeviceNameInput && linkDeviceNameInput.value.trim()) || (guessDeviceType() === "phone" ? "My Phone" : "My Laptop");
+    const deviceType = guessDeviceType();
+    const name = (linkDeviceNameInput && linkDeviceNameInput.value.trim()) || (deviceType === "phone" ? "My Phone" : deviceType === "tablet" ? "My Tablet" : "My Laptop");
     if (linkDeviceBtn) linkDeviceBtn.disabled = true;
     if (linkDeviceStatus) linkDeviceStatus.textContent = "Linking…";
     try {
@@ -3106,7 +3119,7 @@ document.addEventListener("DOMContentLoaded", () => {
         body: JSON.stringify({
           pairing_code: code,
           name: name,
-          device_type: guessDeviceType(),
+          device_type: deviceType,
           platform: (navigator.platform || "web"),
         }),
       });
@@ -3253,20 +3266,44 @@ document.addEventListener("DOMContentLoaded", () => {
   if (linkCodeInput) linkCodeInput.addEventListener("keydown", function (ev) { if (ev.key === "Enter" && linkDeviceBtn) linkDeviceBtn.click(); });
 
   // --- Command composer ---
-  // The menu follows the target: a linked Companion phone offers only
-  // the phone allowlist; a bridge keeps the full list. Rebuilt whenever
-  // the target changes (or the target list reloads), so the menu can
-  // never offer a bridge command to a phone.
+  // The menu follows the target: a linked Companion (phone or tablet)
+  // offers only the phone allowlist; a bridge keeps the full list.
+  // Rebuilt whenever the target changes (or the target list reloads),
+  // so the menu can never offer a bridge command to a Companion.
+  // Piece 11 (Universal Phase 3): the companion menu labels follow
+  // the SELECTED TARGET's kind, never this browser's own kind — a
+  // tablet Companion says "on this tablet", a phone "on this phone",
+  // anything else neutral "on this device". Only the wording changes;
+  // the menu list itself is still decided by the target's app_version
+  // alone (activeCommandTypes), never by the sender.
+  function companionLabelText(label) {
+    const target = selectedTargetDevice();
+    const kind = target && target.device_type;
+    if (kind === "tablet") return label.replace(/the phone/g, "the tablet").replace(/this phone/g, "this tablet");
+    if (kind === "phone") return label;
+    return label.replace(/the phone/g, "the device").replace(/this phone/g, "this device");
+  }
+
   function buildCommandTypeOptions() {
     if (!commandTypeSelect) return;
     commandTypeSelect.innerHTML = "";
+    const companion = isCompanionTarget();
     activeCommandTypes().forEach((c) => {
       const opt = document.createElement("option");
       opt.value = c.type;
-      opt.textContent = c.label + (c.gated ? " (needs approval)" : "");
+      const label = companion ? companionLabelText(c.label) : c.label;
+      opt.textContent = label + (c.gated ? " (needs approval)" : "");
       commandTypeSelect.appendChild(opt);
     });
-    if (commandPhoneNote) commandPhoneNote.style.display = isCompanionTarget() ? "block" : "none";
+    if (commandPhoneNote) {
+      commandPhoneNote.style.display = companion ? "block" : "none";
+      if (companion) {
+        const target = selectedTargetDevice();
+        const kind = target && target.device_type;
+        const who = kind === "tablet" ? "This tablet" : kind === "phone" ? "This phone" : "This device";
+        commandPhoneNote.textContent = who + " can only: set reminders, show notifications, open views, ping — no app launching or system changes.";
+      }
+    }
   }
   buildCommandTypeOptions();
 
@@ -3565,4 +3602,10 @@ document.addEventListener("DOMContentLoaded", () => {
       showView("chat", { updateHash: false });
     }
   })();
+
+  // Resume a linked Companion (lock-and-key) after a reload: show its
+  // banner and restart the poller. Runs last so every element ref and
+  // timer it touches is already declared (see the note above).
+  updateLinkedBanner();
+  startLinkedPoller();
 });
