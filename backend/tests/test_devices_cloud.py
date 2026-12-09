@@ -663,3 +663,213 @@ def test_linked_browser_receives_and_reports_ping(client, cloud):
     assert res.status_code == 200
     res = client.get("/api/commands", headers=_auth_headers(USER_A))
     assert res.json()[0]["status"] == "succeeded"
+
+
+# --- Piece 10: laptop-to-phone commands (Universal Phase 2) ---
+
+def _approved_companion(client, user: UserIdentity, name: str = "My Phone"):
+    """Link + approve a Companion browser; returns (device_id, secret)."""
+    code = _pairing_code(client, user)
+    linked = _link_device(client, user, code, name=name, device_type="phone")
+    assert linked.status_code == 201, linked.text
+    data = linked.json()
+    res = client.post(f"/api/devices/{data['device_id']}/approve",
+                      headers=_auth_headers(user))
+    assert res.status_code == 200, res.text
+    return data["device_id"], data["device_secret"]
+
+
+def _device_send(client, device_id: str, secret: str, body: dict):
+    """POST /api/devices/commands as an authenticated device."""
+    return client.post("/api/devices/commands",
+                       headers=_device_headers(device_id, secret), json=body)
+
+
+def test_enqueue_create_reminder_to_companion_gated(client, cloud):
+    did, secret = _approved_companion(client, USER_A)
+    res = _enqueue(client, USER_A, did, "create_reminder",
+                   {"title": "Call mum", "due_time": "tomorrow 9am"})
+    assert res.status_code == 201, res.text
+    assert res.json()["status"] == "pending_confirmation"
+    assert res.json()["requires_confirmation"] is True
+    # Gated: never delivered by poll until confirmed.
+    res = client.get("/api/devices/commands/pending",
+                     headers=_device_headers(did, secret))
+    assert res.status_code == 200
+    assert res.json()["commands"] == []
+
+
+def test_enqueue_show_notification_and_open_view_to_companion(client, cloud):
+    did, _ = _approved_companion(client, USER_A)
+    res = _enqueue(client, USER_A, did, "show_notification",
+                   {"title": "Hello", "body": "From your laptop"})
+    assert res.status_code == 201, res.text
+    assert res.json()["status"] == "queued"
+    assert res.json()["arguments"] == {"title": "Hello", "body": "From your laptop"}
+    res = _enqueue(client, USER_A, did, "open_view", {"view": "library"})
+    assert res.status_code == 201, res.text
+    assert res.json()["status"] == "queued"
+    assert res.json()["arguments"] == {"view": "library"}
+    # Unknown keys are dropped; body defaults to "".
+    res = _enqueue(client, USER_A, did, "show_notification",
+                   {"title": "Hi", "bogus": 1})
+    assert res.status_code == 201, res.text
+    assert res.json()["arguments"] == {"title": "Hi", "body": ""}
+
+
+def test_enqueue_open_application_to_companion_400(client, cloud):
+    did, _ = _approved_companion(client, USER_A)
+    res = _enqueue(client, USER_A, did, "open_application", {"app_name": "notepad"})
+    assert res.status_code == 400
+    assert "ping" in res.text and "show_notification" in res.text
+    res = _enqueue(client, USER_A, did, "capture_screenshot")
+    assert res.status_code == 400
+    assert "open_view" in res.text
+
+
+def test_enqueue_create_reminder_to_bridge_400(client, cloud):
+    did, _ = _approved_device(client, USER_A)
+    res = _enqueue(client, USER_A, did, "create_reminder",
+                   {"title": "Call mum", "due_time": "tomorrow 9am"})
+    assert res.status_code == 400
+    # Laptop-only commands still work on a bridge.
+    res = _enqueue(client, USER_A, did, "open_application", {"app_name": "notepad"})
+    assert res.status_code == 201, res.text
+
+
+def test_enqueue_ping_to_companion_201(client, cloud):
+    did, secret = _approved_companion(client, USER_A)
+    res = _enqueue(client, USER_A, did, "ping")
+    assert res.status_code == 201, res.text
+    assert res.json()["status"] == "queued"
+    # The companion can poll and report it, like a bridge.
+    res = client.get("/api/devices/commands/pending",
+                     headers=_device_headers(did, secret))
+    assert [c["command_type"] for c in res.json()["commands"]] == ["ping"]
+
+
+def test_device_send_bridge_to_companion_happy_path(client, cloud):
+    bridge_id, bridge_secret = _approved_device(client, USER_A, name="Laptop")
+    comp_id, comp_secret = _approved_companion(client, USER_A, name="My Phone")
+    # Address by device_id.
+    res = _device_send(client, bridge_id, bridge_secret, {
+        "device_id": comp_id, "command_type": "show_notification",
+        "arguments": {"title": "Hi from laptop"}})
+    assert res.status_code == 201, res.text
+    assert res.json()["status"] == "queued"
+    assert res.json()["device_id"] == comp_id
+    # Address by exact device_name.
+    res = _device_send(client, bridge_id, bridge_secret, {
+        "device_name": "My Phone", "command_type": "open_view",
+        "arguments": {"view": "chat"}})
+    assert res.status_code == 201, res.text
+    assert res.json()["device_id"] == comp_id
+    # The companion polls and sees both.
+    res = client.get("/api/devices/commands/pending",
+                     headers=_device_headers(comp_id, comp_secret))
+    assert [c["command_type"] for c in res.json()["commands"]] == [
+        "show_notification", "open_view"]
+
+
+def test_device_send_wrong_user_target_404(client, cloud):
+    bridge_id, bridge_secret = _approved_device(client, USER_A, name="Laptop")
+    comp_b, _ = _approved_companion(client, USER_B, name="B Phone")
+    res = _device_send(client, bridge_id, bridge_secret, {
+        "device_id": comp_b, "command_type": "ping", "arguments": {}})
+    assert res.status_code == 404
+    # By name too: B's device name does not exist in A's namespace.
+    res = _device_send(client, bridge_id, bridge_secret, {
+        "device_name": "B Phone", "command_type": "ping", "arguments": {}})
+    assert res.status_code == 404
+
+
+def test_device_send_bridge_target_400(client, cloud):
+    bridge_id, bridge_secret = _approved_device(client, USER_A, name="Laptop")
+    other_bridge, _ = _approved_device(client, USER_A, name="Desktop")
+    res = _device_send(client, bridge_id, bridge_secret, {
+        "device_id": other_bridge, "command_type": "ping", "arguments": {}})
+    assert res.status_code == 400
+    assert "Companion" in res.json()["detail"]
+
+
+def test_device_send_unapproved_target_409(client, cloud):
+    bridge_id, bridge_secret = _approved_device(client, USER_A, name="Laptop")
+    code = _pairing_code(client, USER_A)
+    linked = _link_device(client, USER_A, code, name="Pending Phone",
+                          device_type="phone")
+    assert linked.status_code == 201, linked.text
+    res = _device_send(client, bridge_id, bridge_secret, {
+        "device_id": linked.json()["device_id"], "command_type": "ping",
+        "arguments": {}})
+    assert res.status_code == 409
+
+
+def test_device_send_unapproved_caller_403(client, cloud):
+    pending = _pair_device(client, USER_A, name="Pending Laptop")
+    comp_id, _ = _approved_companion(client, USER_A, name="My Phone")
+    res = _device_send(client, pending["device_id"], pending["device_secret"], {
+        "device_id": comp_id, "command_type": "ping", "arguments": {}})
+    assert res.status_code == 403
+
+
+def test_device_send_requires_exactly_one_target(client, cloud):
+    bridge_id, bridge_secret = _approved_device(client, USER_A, name="Laptop")
+    comp_id, _ = _approved_companion(client, USER_A, name="My Phone")
+    res = _device_send(client, bridge_id, bridge_secret, {
+        "command_type": "ping", "arguments": {}})
+    assert res.status_code == 400
+    res = _device_send(client, bridge_id, bridge_secret, {
+        "device_id": comp_id, "device_name": "My Phone",
+        "command_type": "ping", "arguments": {}})
+    assert res.status_code == 400
+    res = _device_send(client, bridge_id, bridge_secret, {
+        "device_id": "does-not-exist", "command_type": "ping", "arguments": {}})
+    assert res.status_code == 404
+
+
+def test_device_send_bad_phone_args_400(client, cloud):
+    bridge_id, bridge_secret = _approved_device(client, USER_A, name="Laptop")
+    comp_id, _ = _approved_companion(client, USER_A, name="My Phone")
+    # Bad view.
+    res = _device_send(client, bridge_id, bridge_secret, {
+        "device_id": comp_id, "command_type": "open_view",
+        "arguments": {"view": "bogus"}})
+    assert res.status_code == 400
+    # Missing reminder title.
+    res = _device_send(client, bridge_id, bridge_secret, {
+        "device_id": comp_id, "command_type": "create_reminder",
+        "arguments": {"due_time": "tomorrow"}})
+    assert res.status_code == 400
+    # Laptop-only type via the send endpoint names the phone actions.
+    res = _device_send(client, bridge_id, bridge_secret, {
+        "device_id": comp_id, "command_type": "open_application",
+        "arguments": {"app_name": "notepad"}})
+    assert res.status_code == 400
+    assert "show_notification" in res.text
+    # Same bad args via the user enqueue path.
+    assert _enqueue(client, USER_A, comp_id, "open_view",
+                    {"view": "bogus"}).status_code == 400
+    assert _enqueue(client, USER_A, comp_id, "create_reminder",
+                    {"due_time": "tomorrow"}).status_code == 400
+
+
+def test_device_send_gated_create_reminder_pending_confirmation(client, cloud):
+    bridge_id, bridge_secret = _approved_device(client, USER_A, name="Laptop")
+    comp_id, comp_secret = _approved_companion(client, USER_A, name="My Phone")
+    res = _device_send(client, bridge_id, bridge_secret, {
+        "device_id": comp_id, "command_type": "create_reminder",
+        "arguments": {"title": "Water plants", "due_time": "tonight 8pm"}})
+    assert res.status_code == 201, res.text
+    assert res.json()["status"] == "pending_confirmation"
+    assert res.json()["requires_confirmation"] is True
+    # Not delivered until the user confirms it.
+    res = client.get("/api/devices/commands/pending",
+                     headers=_device_headers(comp_id, comp_secret))
+    assert res.json()["commands"] == []
+    cid = client.get("/api/commands", headers=_auth_headers(USER_A)).json()[0]["command_id"]
+    res = client.post(f"/api/commands/{cid}/confirm", headers=_auth_headers(USER_A),
+                      json={"approve": True})
+    assert res.status_code == 200
+    res = client.get("/api/devices/commands/pending",
+                     headers=_device_headers(comp_id, comp_secret))
+    assert [c["command_id"] for c in res.json()["commands"]] == [cid]

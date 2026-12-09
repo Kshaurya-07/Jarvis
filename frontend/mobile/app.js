@@ -2710,6 +2710,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const commandTypeSelect = document.getElementById("command-type-select");
   const commandArgsEl = document.getElementById("command-args");
   const commandGatedNote = document.getElementById("command-gated-note");
+  const commandPhoneNote = document.getElementById("command-phone-note");
   const sendCommandBtn = document.getElementById("send-command-btn");
   const commandStatusEl = document.getElementById("command-status");
   const devicePendingList = document.getElementById("device-pending-confirmations-list");
@@ -2737,6 +2738,46 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const DEVICE_COMMAND_LABELS = {};
   DEVICE_COMMAND_TYPES.forEach((c) => { DEVICE_COMMAND_LABELS[c.type] = c.label; });
+
+  // Piece 10 (Universal Phase 2): what a laptop may ask a linked
+  // Companion phone to do — the phone allowlist, mirrored from
+  // backend/app/core/devices.py (PHONE_COMMAND_ALLOWLIST). The server
+  // validates every command; this list is only the UI's menu. A phone
+  // cannot launch apps or change system state, so those types are
+  // simply not offered for a companion target.
+  const PHONE_COMMAND_TYPES = [
+    { type: "ping", label: "Ping — check the phone is reachable", gated: false, args: [] },
+    { type: "create_reminder", label: "Set a reminder on this phone", gated: true, args: [{ key: "title", label: "Reminder title", placeholder: "Call the dentist", required: true }, { key: "due_time", label: "When it's due", placeholder: "tomorrow at 9am", required: true }, { key: "notes", label: "Notes", placeholder: "", textarea: true }] },
+    { type: "show_notification", label: "Show a notification on this phone", gated: false, args: [{ key: "title", label: "Notification title", placeholder: "Dinner is ready", required: true }, { key: "body", label: "Notification text", placeholder: "", textarea: true }] },
+    { type: "open_view", label: "Open a view on this phone", gated: false, args: [{ key: "view", label: "View", select: VIEWS.map((v) => ({ value: v, label: v.charAt(0).toUpperCase() + v.slice(1) })), required: true }] },
+  ];
+  PHONE_COMMAND_TYPES.forEach((c) => { DEVICE_COMMAND_LABELS[c.type] = c.label; });
+
+  // The approved devices behind the target select, kept in sync by
+  // renderCommandDeviceSelect — the select itself only stores ids, and
+  // the composer needs each target's app_version to pick its menu.
+  let approvedCommandDevices = [];
+
+  function selectedTargetDevice() {
+    if (!commandDeviceSelect) return null;
+    return approvedCommandDevices.find((d) => d.device_id === commandDeviceSelect.value) || null;
+  }
+
+  function isCompanionTarget() {
+    const target = selectedTargetDevice();
+    return !!target && target.app_version === COMPANION_APP_VERSION;
+  }
+
+  // The command menu for the current target: the phone allowlist for a
+  // linked Companion, the bridge list for everything else.
+  function activeCommandTypes() {
+    return isCompanionTarget() ? PHONE_COMMAND_TYPES : DEVICE_COMMAND_TYPES;
+  }
+
+  function activeCommandSpec() {
+    const types = activeCommandTypes();
+    return types.find((c) => c.type === commandTypeSelect.value) || types[0];
+  }
 
   let pairingCountdownTimer = null;
 
@@ -2914,6 +2955,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function renderCommandDeviceSelect(devices) {
     if (!commandDeviceSelect) return;
     const approved = devices.filter((d) => d.status === "approved");
+    approvedCommandDevices = approved;
     commandDeviceSelect.innerHTML = "";
     if (approved.length === 0) {
       const opt = document.createElement("option");
@@ -2929,6 +2971,9 @@ document.addEventListener("DOMContentLoaded", () => {
       });
     }
     if (sendCommandBtn) sendCommandBtn.disabled = approved.length === 0;
+    // A new target list can change the target — rebuild the menu for it.
+    buildCommandTypeOptions();
+    renderCommandArgs();
   }
 
   async function approveDevice(deviceId, btn) {
@@ -3095,10 +3140,22 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // --- This browser as a command receiver (lock-and-key relay) ---
   // A linked Companion polls the same pending-commands endpoint the
-  // bridge uses, with its own device secret. The browser can only
-  // answer "ping" honestly — everything else needs the bridge on the
-  // laptop, so those commands fail with a clear message instead of a
-  // fake result. Polls every 10s, only while this browser is linked.
+  // bridge uses, with its own device secret. The browser answers ping
+  // plus the phone allowlist (Piece 10: create_reminder, show_notification,
+  // open_view) — everything else still needs the bridge on the laptop,
+  // so those commands fail with a clear message instead of a fake
+  // result. Polls every 10s, only while this browser is linked.
+  // Piece 7 note: a gated laptop→phone command waits in
+  // pending_confirmation, and refreshPresenceSignals already queries
+  // that list with NO device filter — so it lights the avatar's
+  // "Waiting for approval" state with no second signal needed.
+  // Piece 10: the in-app channel for a laptop-sent notification — a
+  // Jarvis message in the Chat view, the Companion's existing visible
+  // notice pattern. Shows the real title + body, nothing invented.
+  function showPhoneNotificationInApp(title, noteBody) {
+    appendMessage("assistant", "Notification from your laptop — " + title + (noteBody ? "\n" + noteBody : ""));
+  }
+
   let linkedPollTimer = null;
 
   async function pollLinkedCommands() {
@@ -3117,9 +3174,55 @@ document.addEventListener("DOMContentLoaded", () => {
     for (const cmd of (data.commands || [])) {
       const cid = cmd.command_id;
       if (!cid) continue;
+      const args = (cmd.arguments && typeof cmd.arguments === "object") ? cmd.arguments : {};
       let body;
       if (cmd.command_type === "ping") {
         body = { status: "succeeded", output: JSON.stringify({ device_id: "pong", timestamp: new Date().toISOString() }) };
+      } else if (cmd.command_type === "create_reminder") {
+        // Piece 10 (Universal Phase 2): a laptop can set a reminder on
+        // this phone. The reminder is created for the signed-in user via
+        // the normal reminders API, so it shows up in Library exactly
+        // like one created in Chat. due_time is free text on the server
+        // ("tomorrow at 9am"), parsed there — nothing is invented here.
+        try {
+          if (!args.title || !args.due_time) throw new Error("A reminder needs a title and a due time.");
+          const resp = await apiFetch("/api/reminders", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ title: args.title, due_time: args.due_time, notes: args.notes || null }),
+          });
+          const created = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(friendlyDetail(created.detail, "Couldn't create that reminder — please try again."));
+          body = { status: "succeeded", output: JSON.stringify({ reminder_id: created.id, title: created.title || args.title }) };
+          if (typeof loadReminders === "function") loadReminders();
+        } catch (e) {
+          body = { status: "failed", error: e.message || "Couldn't create that reminder — please try again." };
+        }
+      } else if (cmd.command_type === "show_notification") {
+        // Piece 10: show the notification in the app (a Jarvis message
+        // in Chat — the Companion's existing visible notice pattern) and,
+        // only if permission is already granted, as a system
+        // notification too. Never request permission as a side effect
+        // of running a command.
+        const title = args.title || "Jarvis";
+        const noteBody = args.body || "";
+        showPhoneNotificationInApp(title, noteBody);
+        let channel = "in-app";
+        if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+          try {
+            new Notification(title, { body: noteBody });
+            channel = "in-app+system";
+          } catch (_) { /* system channel failed — the in-app notice stands */ }
+        }
+        body = { status: "succeeded", output: JSON.stringify({ channel: channel, title: title }) };
+      } else if (cmd.command_type === "open_view") {
+        const view = args.view;
+        if (!VIEWS.includes(view)) {
+          body = { status: "failed", error: "Unknown view '" + String(view) + "' — this Companion has: " + VIEWS.join(", ") + "." };
+        } else {
+          showView(view);
+          body = { status: "succeeded", output: JSON.stringify({ view: view }) };
+        }
       } else {
         body = { status: "failed", error: "Not available in this browser — install the bridge on this laptop for full control." };
       }
@@ -3150,20 +3253,33 @@ document.addEventListener("DOMContentLoaded", () => {
   if (linkCodeInput) linkCodeInput.addEventListener("keydown", function (ev) { if (ev.key === "Enter" && linkDeviceBtn) linkDeviceBtn.click(); });
 
   // --- Command composer ---
+  // The menu follows the target: a linked Companion phone offers only
+  // the phone allowlist; a bridge keeps the full list. Rebuilt whenever
+  // the target changes (or the target list reloads), so the menu can
+  // never offer a bridge command to a phone.
   function buildCommandTypeOptions() {
     if (!commandTypeSelect) return;
-    DEVICE_COMMAND_TYPES.forEach((c) => {
+    commandTypeSelect.innerHTML = "";
+    activeCommandTypes().forEach((c) => {
       const opt = document.createElement("option");
       opt.value = c.type;
       opt.textContent = c.label + (c.gated ? " (needs approval)" : "");
       commandTypeSelect.appendChild(opt);
     });
+    if (commandPhoneNote) commandPhoneNote.style.display = isCompanionTarget() ? "block" : "none";
   }
   buildCommandTypeOptions();
 
+  if (commandDeviceSelect) {
+    commandDeviceSelect.addEventListener("change", () => {
+      buildCommandTypeOptions();
+      renderCommandArgs();
+    });
+  }
+
   function renderCommandArgs() {
     if (!commandTypeSelect || !commandArgsEl) return;
-    const spec = DEVICE_COMMAND_TYPES.find((c) => c.type === commandTypeSelect.value) || DEVICE_COMMAND_TYPES[0];
+    const spec = activeCommandSpec();
     if (commandGatedNote) commandGatedNote.style.display = spec.gated ? "block" : "none";
     commandArgsEl.innerHTML = "";
     spec.args.forEach((arg) => {
@@ -3180,8 +3296,9 @@ document.addEventListener("DOMContentLoaded", () => {
         input = document.createElement("select");
         arg.select.forEach((v) => {
           const opt = document.createElement("option");
-          opt.value = v;
-          opt.textContent = v;
+          // Select entries may be plain strings or {value, label}.
+          opt.value = (v && typeof v === "object") ? v.value : v;
+          opt.textContent = (v && typeof v === "object") ? (v.label || v.value) : v;
           input.appendChild(opt);
         });
       } else if (arg.textarea) {
@@ -3208,7 +3325,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function collectCommandArgs() {
-    const spec = DEVICE_COMMAND_TYPES.find((c) => c.type === commandTypeSelect.value) || DEVICE_COMMAND_TYPES[0];
+    const spec = activeCommandSpec();
     const args = {};
     spec.args.forEach((arg) => {
       const input = document.getElementById("cmd-arg-" + arg.key);
@@ -3369,18 +3486,26 @@ document.addEventListener("DOMContentLoaded", () => {
         return;
       }
       deviceCommandsList.innerHTML = "";
+      // Direction: a command aimed at this browser's own linked device
+      // arrived from another device (e.g. the laptop); anything else
+      // was sent from here. The existing Approve/Deny flow above is
+      // untouched — this only labels the list.
+      const linked = loadLinkedDevice();
       items.forEach((cmd) => {
         const item = document.createElement("div");
         item.className = "action-item";
         const statusClass = cmd.status === "succeeded" ? "success" : (cmd.status === "failed" ? "failure" : "");
         const label = DEVICE_COMMAND_LABELS[cmd.command_type] || cmd.command_type;
         const timeStr = cmd.created_at ? new Date(cmd.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+        const direction = (linked && cmd.device_id === linked.device_id) ? "Incoming — from your laptop" : "Outgoing";
+        const resultText = (cmd.result_output || cmd.result_error || "").trim();
         item.innerHTML =
           '<div class="action-header">' +
           '<span class="action-tool">' + escapeHtml(label) + "</span>" +
           '<span class="action-status ' + statusClass + '">' + escapeHtml(cmd.status) + "</span>" +
           "</div>" +
-          '<div class="action-time">' + escapeHtml(timeStr) + (cmd.requires_confirmation ? " · needed approval" : "") + "</div>";
+          '<div class="action-time">' + escapeHtml(timeStr) + (cmd.requires_confirmation ? " · needed approval" : "") + " · " + escapeHtml(direction) + "</div>" +
+          (resultText ? '<div class="action-result">' + escapeHtml(resultText.slice(0, 200)) + "</div>" : "");
         item.style.cursor = "pointer";
         item.addEventListener("click", async () => {
           try {

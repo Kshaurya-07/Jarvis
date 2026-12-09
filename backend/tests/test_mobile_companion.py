@@ -57,9 +57,10 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v9: Piece 9 proactive presence — bump on each shell change
+    # Caches app shell (v10: Piece 10 laptop-to-phone actions — bump on each shell change
     # so the new shell reaches users instead of the old cached one).
-    assert "jarvis-mobile-v9" in sw_code
+    assert "jarvis-mobile-v10" in sw_code
+    assert "jarvis-mobile-v9" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -888,3 +889,86 @@ def test_mobile_companion_presence_phase9_css(client):
     assert ".presence-ring" in reduced
     assert ".presence-core" in reduced
     assert ".presence-orbit" in reduced
+
+
+def test_mobile_companion_piece10_phone_commands(client):
+    """Verify Piece 10 (Universal Phase 2 — laptop-to-phone actions):
+    the linked Companion executes the phone allowlist (create_reminder,
+    show_notification, open_view) in pollLinkedCommands, the composer
+    offers the phone menu only for companion targets, recent commands
+    are labelled by direction, and the presence waiting signal is still
+    the single unfiltered pending_confirmation query (no second signal
+    was built for gated laptop-to-phone commands)."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    # Phone allowlist: same shape as DEVICE_COMMAND_TYPES, offered only
+    # when the target is a companion (app_version companion-web-1.0).
+    assert "PHONE_COMMAND_TYPES" in js
+    assert "Set a reminder on this phone" in js
+    assert "Show a notification on this phone" in js
+    assert "Open a view on this phone" in js
+    assert "Ping — check the phone is reachable" in js
+    assert "activeCommandTypes" in js
+    assert "isCompanionTarget" in js
+    assert "approvedCommandDevices" in js
+    # The menu is rebuilt when the target changes, and the bridge list
+    # is untouched for non-companion targets.
+    assert 'commandDeviceSelect.addEventListener("change"' in js
+    assert "buildCommandTypeOptions" in js
+
+    # pollLinkedCommands dispatch: each phone command executes and
+    # reports via the existing result endpoint with device auth.
+    poller = js.split("async function pollLinkedCommands()")[1].split("function startLinkedPoller()")[0]
+    assert 'cmd.command_type === "create_reminder"' in poller
+    assert '"/api/reminders"' in poller
+    assert "reminder_id" in poller
+    assert "loadReminders" in poller
+    assert 'cmd.command_type === "show_notification"' in poller
+    assert "showPhoneNotificationInApp" in poller
+    assert 'Notification.permission === "granted"' in poller
+    assert '"in-app+system"' in poller
+    assert '"in-app"' in poller
+    assert "new Notification(title" in poller
+    assert 'cmd.command_type === "open_view"' in poller
+    assert "VIEWS.includes(view)" in poller
+    assert "showView(view)" in poller
+    assert 'cmd.command_type === "ping"' in poller
+    assert '"/api/devices/commands/" + encodeURIComponent(cid) + "/result"' in poller
+    assert "setInterval(pollLinkedCommands, 10000)" in js
+    # In-app notice: a visible Jarvis message in Chat showing title +
+    # body; permission is never requested while executing a command.
+    assert "Notification from your laptop" in js
+    assert "requestPermission" not in poller
+
+    # Recent commands: direction label + status/result shown. The
+    # existing Approve/Deny flow is reused, not rebuilt.
+    assert "Incoming — from your laptop" in js
+    assert '"Outgoing"' in js
+    assert "loadLinkedDevice()" in js
+    assert "cmd.device_id === linked.device_id" in js
+    assert "result_output" in js
+    assert "action-result" in js
+    assert "resolveDeviceCommand" in js
+
+    # Composer note: honest phone limits, shown only for a phone target.
+    html_res = client.get("/mobile/")
+    assert html_res.status_code == 200
+    html = html_res.text
+    assert 'id="command-phone-note"' in html
+    assert "This phone can only: set reminders, show notifications, open views, ping" in html
+    assert "no app launching or system changes" in html
+
+    css_res = client.get("/mobile/style.css")
+    assert css_res.status_code == 200
+    assert ".action-result" in css_res.text
+
+    # Piece 7 waiting signal, unchanged: refreshPresenceSignals queries
+    # pending_confirmation with NO device filter, so a gated
+    # laptop-to-phone command lights the avatar's waiting state as-is.
+    assert "/api/commands?status=pending_confirmation&limit=1" in js
+    presence = js.split("async function refreshPresenceSignals()")[1].split("// Phase 11")[0]
+    assert "/api/commands?status=pending_confirmation&limit=1" in presence
+    assert "device_id" not in presence
+    assert "deviceId" not in presence

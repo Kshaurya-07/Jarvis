@@ -499,6 +499,16 @@ class DeviceCommandCreateRequest(BaseModel):
     arguments: Dict[str, Any] = Field(default_factory=dict, description="Command arguments (validated server-side).")
 
 
+class DeviceCommandSendRequest(BaseModel):
+    """A device (bridge) addressing a command to a linked Companion of
+    the same user. Exactly one of device_id / device_name is required;
+    fields are Optional so a missing/extra pair answers 400, not 422."""
+    device_id: Optional[str] = Field(None, description="Target Companion device id.")
+    device_name: Optional[str] = Field(None, description="Target Companion device name (exact match).")
+    command_type: str = Field(..., description="One of the phone allowlisted command types.")
+    arguments: Dict[str, Any] = Field(default_factory=dict, description="Command arguments (validated server-side).")
+
+
 class DeviceCommandResponse(BaseModel):
     """A device command (list/create shape)."""
     command_id: str

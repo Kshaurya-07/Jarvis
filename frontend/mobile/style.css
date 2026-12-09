@@ -1640,6 +1640,12 @@ textarea.settings-input {
   color: var(--text-secondary);
 }
 
+.action-result {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
 .actions-empty {
   text-align: center;
   padding: 30px 10px;

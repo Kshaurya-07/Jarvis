@@ -33,6 +33,9 @@ Usage:
   python jarvis_bridge.py --poll [--interval 5] [--base-url https://...]
   python jarvis_bridge.py --heartbeat   # one-off last_seen refresh
   python jarvis_bridge.py --status      # one-off live-status report
+  python jarvis_bridge.py --send --to "My Phone" --type create_reminder \
+      --args '{"title": "Call Amma", "due_time": "today 6pm"}'
+      # Phase 2 reverse direction: send one command TO a phone/tablet
 
 Config file: ~/.jarvis_bridge.json (0600) holding device_id,
 device_secret and base_url. The secret is printed exactly once, at pair
@@ -45,6 +48,7 @@ import datetime
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -148,6 +152,23 @@ ALLOWED_APPLICATIONS = _build_app_allowlist()
 # rule here so the log makes the gate visible.
 REQUIRES_CONFIRMATION = frozenset({"create_note", "open_application", "capture_screenshot"})
 
+# Device types accepted by --pair (same set the server allows).
+DEVICE_TYPES = ("laptop", "phone", "tablet", "other")
+
+# Phone command types the bridge can SEND (Universal Phase 2, reverse
+# direction: laptop -> phone). The server allowlists the same set; the
+# server is the authority — this list is only a friendly early check.
+PHONE_COMMAND_TYPES = ("ping", "create_reminder", "show_notification", "open_view")
+
+# Phone commands that wait for approval on the phone before they run.
+PHONE_GATED_COMMANDS = frozenset({"create_reminder"})
+
+# --send --to routing: a value in UUID form (8-4-4-4-12 hex) is sent as
+# device_id, anything else as device_name. The server takes exactly one.
+_DEVICE_ID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
 
 def _utcnow() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -240,6 +261,58 @@ def do_heartbeat(base_url: str, device_id: str, secret: str) -> None:
     resp = _request("POST", base_url, "/api/devices/heartbeat",
                     device_id=device_id, secret=secret)
     _log(f"Heartbeat ok (last_seen_at={resp.get('last_seen_at')}).")
+
+
+# ---------------------------------------------------------------------------
+# Send — Phase 2 reverse direction (laptop -> phone)
+# ---------------------------------------------------------------------------
+
+def _plain_server_error(exc: RuntimeError) -> str:
+    """Surface the server's own error detail from a _request failure.
+
+    _request raises "HTTP <code> on <method> <path>: <raw body>"; when
+    the body is {"detail": "..."} return just the detail string so the
+    failure reads plainly. Falls back to the full message."""
+    msg = str(exc)
+    marker = ": {"
+    if marker in msg:
+        try:
+            parsed = json.loads(msg[msg.index(marker) + 2:])
+            if isinstance(parsed, dict) and parsed.get("detail"):
+                return str(parsed["detail"])
+        except Exception:
+            pass
+    return msg
+
+
+def do_send(base_url: str, device_id: str, secret: str, target: str,
+            command_type: str, arguments: dict) -> int:
+    """Send one command to a phone/tablet via POST /api/devices/commands.
+
+    `target` is a device id (UUID form) or a device name; the server
+    takes exactly one of device_id / device_name. Returns 0 on 201,
+    1 on request/server failure. Never prints the device secret."""
+    body: dict = {"command_type": command_type, "arguments": arguments}
+    if _DEVICE_ID_RE.match(target):
+        body["device_id"] = target
+    else:
+        body["device_name"] = target
+    try:
+        resp = _request("POST", base_url, "/api/devices/commands",
+                        device_id=device_id, secret=secret, body=body)
+    except RuntimeError as exc:
+        print(f"Send failed: {_plain_server_error(exc)}", file=sys.stderr)
+        return 1
+    cid = resp.get("command_id") or resp.get("id") or "unknown"
+    status = resp.get("status", "unknown")
+    print(f"Command sent: {cid}")
+    print(f"  Type: {resp.get('command_type', command_type)}")
+    print(f"  Target: {target}")
+    print(f"  Status: {status}")
+    if status == "pending_confirmation":
+        print("  Awaiting approval on the phone — approve it in the "
+              "Companion (Devices) for it to run.")
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -549,7 +622,7 @@ def do_poll(base_url: str, device_id: str, secret: str,
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Jarvis laptop bridge (Universal Phase 1).")
+    parser = argparse.ArgumentParser(description="Jarvis laptop bridge (Universal Phase 1 + Phase 2 send).")
     parser.add_argument("--base-url", default=None,
                         help="Jarvis base URL (default: saved config, else the live Vercel URL).")
     parser.add_argument("--config", default=None, help="Config file path (default ~/.jarvis_bridge.json).")
@@ -558,13 +631,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pair", action="store_true", help="Pair this laptop with a 6-digit code.")
     parser.add_argument("--code", default="", help="6-digit pairing code (with --pair).")
     parser.add_argument("--name", default="", help="Device name (with --pair).")
-    parser.add_argument("--type", default="laptop", choices=["laptop", "phone", "tablet", "other"],
-                        help="Device type (with --pair).")
+    parser.add_argument("--type", default="laptop",
+                        choices=list(DEVICE_TYPES) + list(PHONE_COMMAND_TYPES),
+                        help="Device type (with --pair: laptop/phone/tablet/other) "
+                             "or phone command type (with --send: ping/create_reminder/"
+                             "show_notification/open_view).")
     parser.add_argument("--platform", default="", help="Platform string (with --pair).")
     parser.add_argument("--app-version", default=BRIDGE_VERSION, help="Bridge version (with --pair).")
     parser.add_argument("--poll", action="store_true", help="Run the poll loop.")
     parser.add_argument("--heartbeat", action="store_true", help="Send one heartbeat and exit.")
     parser.add_argument("--status", action="store_true", help="Send one live-status report and exit.")
+    parser.add_argument("--send", action="store_true",
+                        help="Send one command to a phone/tablet and exit "
+                             "(reverse direction; needs --to and --type).")
+    parser.add_argument("--to", default="",
+                        help="Target device for --send: a device id (UUID, e.g. "
+                             "550e8400-e29b-41d4-a716-446655440000) or a device name "
+                             "(e.g. \"My Phone\"). A UUID value is sent as device_id, "
+                             "anything else as device_name.")
+    parser.add_argument("--args", default="{}",
+                        help="JSON object of arguments for --send (default {}).")
     parser.add_argument("--interval", type=int, default=5, help="Poll interval in seconds (min 5).")
     args = parser.parse_args(argv)
 
@@ -576,6 +662,10 @@ def main(argv: list[str] | None = None) -> int:
     workspace = Path(args.workspace).expanduser() if args.workspace else Path.home() / "JarvisBridge"
 
     if args.pair:
+        if args.type not in DEVICE_TYPES:
+            print(f"--pair --type must be one of: {', '.join(DEVICE_TYPES)}.",
+                  file=sys.stderr)
+            return 2
         if not args.code or not args.name:
             print("Pairing needs --code <6-digit code> and --name <device name>.", file=sys.stderr)
             return 2
@@ -589,6 +679,26 @@ def main(argv: list[str] | None = None) -> int:
               "  python jarvis_bridge.py --pair --code 123456 --name \"My Laptop\"",
               file=sys.stderr)
         return 2
+    if args.send:
+        # --send does its one send and exits; it never falls through
+        # to the poll loop, even if --poll was also given.
+        if not args.to:
+            print("--send needs --to <device id or name>.", file=sys.stderr)
+            return 2
+        if args.type not in PHONE_COMMAND_TYPES:
+            print(f"--send --type must be one of: {', '.join(PHONE_COMMAND_TYPES)}.",
+                  file=sys.stderr)
+            return 2
+        try:
+            send_args = json.loads(args.args)
+        except json.JSONDecodeError as exc:
+            print(f"--args is not valid JSON: {exc}", file=sys.stderr)
+            return 2
+        if not isinstance(send_args, dict):
+            print("--args must be a JSON object, e.g. '{\"title\": \"Call Amma\"}'.",
+                  file=sys.stderr)
+            return 2
+        return do_send(base_url, device_id, secret, args.to, args.type, send_args)
     if args.heartbeat:
         do_heartbeat(base_url, device_id, secret)
         return 0

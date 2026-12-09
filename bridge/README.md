@@ -1,8 +1,10 @@
-# Jarvis Laptop Bridge — Universal Phase 1 (reference client)
+# Jarvis Laptop Bridge — Universal Phase 1 + Phase 2 (reference client)
 
 A small Python client that runs on your laptop, polls Jarvis for commands
 you send from the Companion on your phone, runs them locally, and reports
-the results back. **Stdlib only** — no packages to install, just Python 3.10+.
+the results back — and, since Phase 2, can also **send commands the other
+way, from the laptop to your phone**. **Stdlib only** — no packages to
+install, just Python 3.10+.
 
 This bridge is a **reference client, not part of the Vercel deployment**:
 it lives in `bridge/` at the repo root, never under `backend/app/`, so the
@@ -70,6 +72,56 @@ Optional extras (only if you want live status): `pip install psutil
 pillow`. Without them the bridge still runs — battery/memory/screenshot
 just report a clear "not available" failure instead of faking a result.
 
+## Sending commands to the phone (Phase 2 — reverse direction)
+
+The bridge can also send a command **from the laptop to a phone/tablet**.
+This needs the same paired config (`~/.jarvis_bridge.json`) as polling —
+run `--pair` first if you have not.
+
+```bash
+# Set a reminder on the phone (gated: waits for approval on the phone)
+python jarvis_bridge.py --send --to "My Phone" --type create_reminder \
+    --args '{"title": "Call Amma", "due_time": "today 6pm"}'
+
+# Show a notification on the phone
+python jarvis_bridge.py --send --to "My Phone" --type show_notification \
+    --args '{"title": "Build finished", "body": "Jarvis Piece 10 is live."}'
+
+# Ping the phone, by device id instead of by name
+python jarvis_bridge.py --send --to 550e8400-e29b-41d4-a716-446655440000 --type ping
+
+# Open a view in the Companion
+python jarvis_bridge.py --send --to "My Phone" --type open_view \
+    --args '{"view": "reminders"}'
+```
+
+`--to` takes a device id **or** a device name: a value in UUID form
+(`8-4-4-4-12` hex) is sent as `device_id`, anything else as
+`device_name`. `--type` must be one of `ping`, `create_reminder`,
+`show_notification`, `open_view`. `--args` is a JSON object (default `{}`).
+
+On success the bridge prints the created command's id, type, target and
+status. If the status is `pending_confirmation`, the command is **waiting
+for approval on the phone** — approve it in the Companion (Devices) for
+it to run. `--send` does its one send and exits; it never starts the
+poll loop.
+
+### What the phone can (and cannot) do
+
+The phone runs only its own small allowlist — the same four types above:
+
+| Command | What it does on the phone |
+| --- | --- |
+| `ping` | Replies `succeeded` immediately (connectivity check). |
+| `create_reminder` | Creates a reminder. **Gated** — runs only after you approve that exact command on the phone. |
+| `show_notification` | Shows a notification. |
+| `open_view` | Opens a view in the Companion (e.g. `reminders`). |
+
+**It cannot:** launch native apps, change system settings (Wi-Fi,
+volume, brightness), or send SMS/calls. If the server ever received
+anything outside the allowlist, it would refuse it — the bridge checks
+the type client-side too, but the server is the authority.
+
 ## Commands
 
 ```bash
@@ -77,6 +129,7 @@ python jarvis_bridge.py --pair --code 123456 --name "My Laptop" --type laptop
 python jarvis_bridge.py --poll [--interval 5] [--base-url https://jarvis-kumar-shaurya.vercel.app]
 python jarvis_bridge.py --heartbeat        # one-off last-seen refresh
 python jarvis_bridge.py --poll --workspace ~/Documents/JarvisBridge
+python jarvis_bridge.py --send --to "My Phone" --type ping   # send one command to the phone
 ```
 
 Config: `~/.jarvis_bridge.json` (or `--config <path>`). Keep it private —

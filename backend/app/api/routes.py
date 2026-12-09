@@ -66,6 +66,7 @@ from app.api.schemas import (
     DeviceCommandConfirmRequest,
     DeviceCommandResultRequest,
     DeviceCommandResultResponse,
+    DeviceCommandSendRequest,
     PendingDeviceCommandsResponse,
     DeviceHeartbeatResponse,
     NoteListItem,
@@ -106,8 +107,10 @@ from app.core.rate_limiter import (
     get_client_ip,
 )
 from app.core.devices import (
+    COMPANION_APP_VERSION,
     DEVICE_COMMAND_ALLOWLIST,
     DEVICE_TYPES,
+    PHONE_COMMAND_ALLOWLIST,
     DeviceIdentity,
     generate_device_secret,
     hash_device_secret,
@@ -115,8 +118,10 @@ from app.core.devices import (
     requires_confirmation_for,
     require_device,
     sanitize_live_status,
+    target_kind_for_device,
     token_hint_for_secret,
     validate_device_command_args,
+    validate_phone_command_args,
     LIVE_STATUS_MAX_JSON_BYTES,
 )
 from app.core.remote_auth import remote_session_manager
@@ -1920,7 +1925,7 @@ async def link_companion_device(
         row = store.register_device(
             user, name, req.device_type,
             (req.platform.strip() if req.platform else None),
-            "companion-web-1.0",
+            COMPANION_APP_VERSION,
             hash_device_secret(secret), token_hint_for_secret(secret),
         )
     except ValueError as e:
@@ -2056,7 +2061,10 @@ async def enqueue_command_endpoint(
     """Enqueue a command for one of the caller's devices. Unknown types
     and bad arguments are 400; an unapproved device is 409; another
     user's device is 404. requires_confirmation is computed server-side.
-    Caps: 100 open commands per device, 20 pending_confirmation per user."""
+    Caps: 100 open commands per device, 20 pending_confirmation per user.
+    A linked Companion target only accepts the phone allowlist
+    (``validate_phone_command_args``); a bridge target keeps the laptop
+    allowlist (``validate_device_command_args``)."""
     store = get_user_store()
     device = store.get_device(user, req.device_id.strip())
     if not device:
@@ -2066,15 +2074,21 @@ async def enqueue_command_endpoint(
             status_code=status.HTTP_409_CONFLICT,
             detail="Device is not approved yet. Approve it before sending commands.",
         )
-    if req.command_type not in DEVICE_COMMAND_ALLOWLIST:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unknown command type '{req.command_type}'. Allowed: {', '.join(sorted(DEVICE_COMMAND_ALLOWLIST))}.",
-        )
-    try:
-        validated = validate_device_command_args(req.command_type, req.arguments or {})
-    except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    if target_kind_for_device(device) == "companion":
+        try:
+            validated = validate_phone_command_args(req.command_type, req.arguments or {})
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    else:
+        if req.command_type not in DEVICE_COMMAND_ALLOWLIST:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unknown command type '{req.command_type}'. Allowed: {', '.join(sorted(DEVICE_COMMAND_ALLOWLIST))}.",
+            )
+        try:
+            validated = validate_device_command_args(req.command_type, req.arguments or {})
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     gated = requires_confirmation_for(req.command_type)
     open_cmds = store.list_commands(user, device_id=str(device["id"]))
     open_count = sum(1 for c in open_cmds
@@ -2170,6 +2184,91 @@ async def cancel_command_endpoint(
     if not updated:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Command cannot be cancelled.")
     return _command_detail(updated)
+
+
+@router.post("/devices/commands", response_model=DeviceCommandResponse,
+             status_code=status.HTTP_201_CREATED, tags=["Devices"])
+async def send_device_command_endpoint(
+    req: DeviceCommandSendRequest,
+    device: DeviceIdentity = Depends(require_device),
+) -> DeviceCommandResponse:
+    """Piece 10: an approved bridge addresses a command to a linked
+    Companion of the SAME user (laptop-to-phone). The caller device must
+    be approved (403); exactly one of device_id/device_name is required
+    (400); the target must be a linked Companion (400 otherwise) and
+    approved (409); only the phone allowlist is accepted (400 naming the
+    allowed phone actions). Same caps as the user enqueue: 100 open
+    commands per device, 20 pending_confirmation per user."""
+    if not device.is_approved:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="device_not_approved: this device has not been approved yet.",
+        )
+    has_id = bool(req.device_id and req.device_id.strip())
+    has_name = bool(req.device_name and req.device_name.strip())
+    if has_id == has_name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Exactly one of device_id or device_name is required.",
+        )
+    store = get_user_store()
+    target = None
+    if has_id:
+        target = store.get_device(device.user_ns, req.device_id.strip())
+        if not target:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found.")
+    else:
+        matches = [d for d in store.list_devices(device.user_ns)
+                   if d.get("name") == req.device_name.strip()]
+        if not matches:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found.")
+        if len(matches) > 1:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Multiple devices named '{req.device_name.strip()}'. Use device_id instead.",
+            )
+        target = matches[0]
+    if target_kind_for_device(target) != "companion":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This endpoint can only address a linked Companion (phone/browser).",
+        )
+    if target["status"] != "approved":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Device is not approved yet. Approve it before sending commands.",
+        )
+    if req.command_type not in PHONE_COMMAND_ALLOWLIST:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unknown phone command type '{req.command_type}'. "
+                   f"Allowed phone actions: {', '.join(sorted(PHONE_COMMAND_ALLOWLIST))}.",
+        )
+    try:
+        validated = validate_phone_command_args(req.command_type, req.arguments or {})
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    gated = requires_confirmation_for(req.command_type)
+    open_cmds = store.list_commands(device.user_ns, device_id=str(target["id"]))
+    open_count = sum(1 for c in open_cmds
+                     if c["status"] in ("pending_confirmation", "queued", "delivered"))
+    if open_count >= settings.DEVICE_MAX_OPEN_COMMANDS_PER_DEVICE:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many open commands for this device ({settings.DEVICE_MAX_OPEN_COMMANDS_PER_DEVICE}).",
+        )
+    if gated:
+        pending_count = sum(
+            1 for c in store.list_commands(device.user_ns, status="pending_confirmation")
+            if c["status"] == "pending_confirmation"
+        )
+        if pending_count >= 20:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many commands awaiting confirmation (20). Confirm or cancel some first.",
+            )
+    row = store.enqueue_command(device.user_ns, str(target["id"]), req.command_type, validated, gated)
+    return _command_public(row)
 
 
 @router.get("/devices/commands/pending", response_model=PendingDeviceCommandsResponse, tags=["Devices"])

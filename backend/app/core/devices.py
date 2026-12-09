@@ -51,8 +51,27 @@ DEVICE_COMMAND_ALLOWLIST: FrozenSet[str] = frozenset({
 # that one command in the Companion. Everything else queues immediately.
 REQUIRES_CONFIRMATION: FrozenSet[str] = frozenset({
     "create_note",
+    "create_reminder",
     "open_application",
     "capture_screenshot",
+})
+
+# --- Piece 10: laptop-to-phone commands -----------------------------------
+# A linked Companion browser (app_version "companion-web-1.0") can only
+# receive these command types — never laptop-only actions such as
+# open_application or capture_screenshot. "ping" is shared by both kinds.
+
+COMPANION_APP_VERSION = "companion-web-1.0"
+
+PHONE_COMMAND_ALLOWLIST: FrozenSet[str] = frozenset({
+    "ping",
+    "create_reminder",
+    "show_notification",
+    "open_view",
+})
+
+PHONE_COMMAND_VIEWS: FrozenSet[str] = frozenset({
+    "chat", "ideas", "library", "connectors", "activity", "devices", "settings",
 })
 
 # Deliberately OUT of v1: arbitrary shell/Python (no such tool exists),
@@ -164,6 +183,76 @@ def validate_device_command_args(command_type: str, arguments: Any) -> Dict[str,
 def requires_confirmation_for(command_type: str) -> bool:
     """Server-side confirmation gate for a command type."""
     return command_type in REQUIRES_CONFIRMATION
+
+
+def target_kind_for_device(device_row: Any) -> str:
+    """Return "companion" for a linked Companion browser, else "bridge".
+
+    A linked Companion is identified by its server-set app_version
+    (``COMPANION_APP_VERSION``); every other device is a bridge machine.
+    """
+    if isinstance(device_row, dict) and device_row.get("app_version") == COMPANION_APP_VERSION:
+        return "companion"
+    return "bridge"
+
+
+def validate_phone_command_args(command_type: str, arguments: Any) -> Dict[str, Any]:
+    """Validate a command's arguments against the phone allowlist.
+
+    Mirrors ``validate_device_command_args`` for laptop commands, but
+    only the phone actions in ``PHONE_COMMAND_ALLOWLIST`` are accepted.
+    ``create_reminder`` delegates to the tool registry's own validator
+    so phone commands and chat tools can never drift apart. Any
+    ``confirmation_id`` supplied by the caller is stripped. Raises
+    ValueError on an unknown type or bad arguments.
+    """
+    if command_type not in PHONE_COMMAND_ALLOWLIST:
+        raise ValueError(
+            f"Unknown phone command type '{command_type}'. "
+            f"Allowed phone actions: {', '.join(sorted(PHONE_COMMAND_ALLOWLIST))}."
+        )
+    if arguments is None:
+        arguments = {}
+    if not isinstance(arguments, dict):
+        raise ValueError("Command arguments must be a JSON object.")
+    args = {k: v for k, v in arguments.items() if k != "confirmation_id"}
+    if command_type == "ping":
+        return {}
+    if command_type == "create_reminder":
+        from app.tools.registry import tool_registry
+
+        return tool_registry._validate_args("create_reminder", args)
+    if command_type == "show_notification":
+        title = args.get("title")
+        if not title or not isinstance(title, str) or not title.strip():
+            raise ValueError("Argument 'title' is required and must be a non-empty string.")
+        title = title.strip()
+        if len(title) > 200:
+            raise ValueError("Argument 'title' must be at most 200 characters.")
+        body = args.get("body", "")
+        if body is None:
+            body = ""
+        if not isinstance(body, str):
+            raise ValueError("Argument 'body' must be a string.")
+        if len(body) > 500:
+            raise ValueError("Argument 'body' must be at most 500 characters.")
+        return {"title": title, "body": body}
+    if command_type == "open_view":
+        view = args.get("view")
+        if not view or not isinstance(view, str) or not view.strip():
+            raise ValueError("Argument 'view' is required and must be a non-empty string.")
+        view = view.strip()
+        if view not in PHONE_COMMAND_VIEWS:
+            raise ValueError(
+                f"Unknown view '{view}'. "
+                f"Allowed views: {', '.join(sorted(PHONE_COMMAND_VIEWS))}."
+            )
+        return {"view": view}
+    # Unreachable: the allowlist check above covers every type.
+    raise ValueError(
+        f"Unknown phone command type '{command_type}'. "
+        f"Allowed phone actions: {', '.join(sorted(PHONE_COMMAND_ALLOWLIST))}."
+    )
 
 
 # --- Live status (Piece 4) ------------------------------------------------
