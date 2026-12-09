@@ -204,11 +204,22 @@ async def _stream_one_call(client, model, contents, config, deadline):
     on early exit (timeout / error / abandoned iteration) so no half-open
     stream is left behind. The sync iterator + thread pattern used by the
     non-streaming path is deliberately NOT used here: the SDK's
-    ``client.aio.models.generate_content_stream`` is a native async
-    generator, so chunks arrive without a thread.
+    ``client.aio.models.generate_content_stream`` is awaited once to
+    obtain its async iterator, then chunks arrive without a thread.
+
+    Two call-shape facts about the installed google-genai 3.0.0 SDK,
+    both verified against the real class (see
+    ``test_chat_stream.test_stream_one_call_with_real_sdk_client``):
+    the call is keyword-only after ``self`` (``model`` passed
+    positionally raises ``TypeError``), and it returns a coroutine
+    that must be awaited to obtain the async iterator (calling it
+    without ``await`` leaves a coroutine with no ``__anext__``).
+    Both mistakes were live together — every stream call died before
+    the first chunk (2026-12-10 00:15 IST) while non-streaming chat
+    worked, because the non-streaming helper already passed keywords.
     """
-    agen = client.aio.models.generate_content_stream(
-        model, contents=contents, config=config
+    agen = await client.aio.models.generate_content_stream(
+        model=model, contents=contents, config=config
     )
     try:
         while True:

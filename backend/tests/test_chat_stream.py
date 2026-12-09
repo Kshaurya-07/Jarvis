@@ -4,9 +4,14 @@ Backend contract under test (see agent_service.chat_stream):
 meta -> text* -> (tool_call / tool_result)* -> done | error, one SSE frame
 per event (``event: <type>\\ndata: <json>\\n\\n``). The fake Gemini client
 exposes BOTH ``.models.generate_content`` (non-streaming, for the
-regression test) and ``.aio.models.generate_content_stream`` as an ASYNC
-GENERATOR function yielding scripted chunk objects — the same shape the
-real google-genai 3.0.0 SDK yields (``.text`` / ``.function_calls``).
+regression test) and ``.aio.models.generate_content_stream`` as a
+COROUTINE returning an async generator of scripted chunk objects —
+the same shape the real google-genai 3.0.0 SDK has (keyword-only
+after ``self``; ``.text`` / ``.function_calls`` on chunks). The fake
+must keep mirroring the real signature: the old fake accepted
+``model`` positionally and returned an async generator directly,
+which masked the 2026-12-10 production bug (every stream died with
+TypeError while the tests stayed green).
 """
 import asyncio
 import json
@@ -75,22 +80,31 @@ def _scripted_gemini_client(sync_script, stream_script, captured):
         def __init__(self):
             self._i = 0
 
-        async def generate_content_stream(self, model=None, contents=None, config=None, **kwargs):
-            # Async generator function: the body only runs on first __anext__,
-            # like the real SDK — a scripted error is a before-first-chunk error.
+        async def generate_content_stream(self, *, model=None, contents=None, config=None, **kwargs):
+            # Mirrors the real google-genai 3.0.0 SDK exactly: keyword-only
+            # after ``self``, and a COROUTINE that returns an async
+            # generator when awaited (not an async generator function
+            # itself). The call is recorded on await; a scripted error
+            # is raised on first __anext__ — a before-first-chunk
+            # error, like the real SDK (the network call happens on
+            # iteration, not on the call).
             captured.setdefault("stream_calls", []).append(
                 {"model": model, "contents": contents, "config": config}
             )
             outcome = stream_script[min(self._i, len(stream_script) - 1)]
             self._i += 1
-            if isinstance(outcome, BaseException):
-                raise outcome
-            if callable(outcome):
-                async for chunk in outcome():
+
+            async def _gen():
+                if isinstance(outcome, BaseException):
+                    raise outcome
+                if callable(outcome):
+                    async for chunk in outcome():
+                        yield chunk
+                    return
+                for chunk in outcome:
                     yield chunk
-                return
-            for chunk in outcome:
-                yield chunk
+
+            return _gen()
 
     class FakeClient:
         def __init__(self, api_key):
@@ -307,3 +321,99 @@ def test_stream_rejects_overlong_message(monkeypatch):
             "/api/chat/stream", json={"message": "x" * 501}, headers=_auth_headers(USER_S)
         )
     assert resp.status_code == 400
+
+
+def test_stream_one_call_with_real_sdk_client():
+    """Regression (2026-12-10 00:15 IST): ``_stream_one_call`` called
+    the real SDK with ``model`` positionally and never awaited the
+    returned coroutine, so EVERY stream call died with TypeError
+    before the first chunk while non-streaming chat worked. Drive the
+    REAL ``_stream_one_call`` with the REAL SDK client class and a
+    fake key, with an already-expired deadline: the SDK call itself
+    is awaited before the deadline check, so a wrong call shape
+    raises TypeError here — while the expired deadline makes the call
+    fail with TimeoutError before any network request is made. Any
+    outcome other than TypeError proves the call shape is right."""
+    from google import genai
+    from google.genai import types
+
+    from app.services.agent_service import _stream_one_call
+
+    async def _drive():
+        client = genai.Client(api_key="AIzaFakeKeyForSignatureCheck1234567890")
+        contents = [types.Content(role="user", parts=[types.Part.from_text(text="hi")])]
+        config = types.GenerateContentConfig(temperature=0.2)
+        agen = _stream_one_call(
+            client, "gemini-3.5-flash-lite", contents, config,
+            deadline=time.monotonic() - 1.0,  # already expired: no network
+        )
+        try:
+            await agen.__anext__()
+        except TypeError:
+            raise AssertionError(
+                "stream call raised TypeError — the SDK call shape is wrong "
+                "(model must be keyword-only, and the returned coroutine "
+                "must be awaited)"
+            )
+        except TimeoutError:
+            pass  # expected: expired deadline, before any network call
+        finally:
+            try:
+                await agen.aclose()
+            except Exception:
+                pass
+
+    asyncio.run(_drive())
+
+
+def test_stream_call_returns_async_iterator_without_network():
+    """The real google-genai 3.0.0 SDK call shape, checked directly:
+    ``generate_content_stream`` is keyword-only after ``self`` and
+    returns a coroutine that yields an async iterator when awaited —
+    no request is made until the iterator is advanced. A positional
+    ``model`` raises the exact TypeError seen in production logs."""
+    from google import genai
+    from google.genai import types
+
+    async def _check():
+        client = genai.Client(api_key="AIzaFakeKeyForSignatureCheck1234567890")
+        agen = await client.aio.models.generate_content_stream(
+            model="gemini-3.5-flash-lite",
+            contents="hi",
+            config=types.GenerateContentConfig(temperature=0.2),
+        )
+        assert hasattr(agen, "__anext__") and hasattr(agen, "aclose")
+        await agen.aclose()
+
+    asyncio.run(_check())
+
+    # The old (broken) call shape raises the production TypeError.
+    with __import__("pytest").raises(TypeError, match="takes 1 positional argument"):
+        genai.Client(api_key="AIzaFakeKeyForSignatureCheck1234567890").aio.models.generate_content_stream(
+            "gemini-3.5-flash-lite",
+            contents="hi",
+            config=types.GenerateContentConfig(temperature=0.2),
+        )
+
+
+def test_stream_503_falls_back_to_fallback_model(monkeypatch):
+    """(i) Primary stays overloaded after its retry: the stream falls
+    back to GEMINI_FALLBACK_MODEL once, like the non-streaming path.
+    Guards the 2026-12-09 fallback wiring: the stream retry must not
+    give up without trying the fallback."""
+    monkeypatch.setattr(settings, "GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite")
+    captured = {}
+    resp = _stream(
+        monkeypatch, USER_S, "hello", [],
+        [_FakeGeminiError(503, "model overloaded"),
+         _FakeGeminiError(503, "model overloaded"),
+         [_chunk("Hi from fallback")]],
+        captured,
+    )
+    assert resp.status_code == 200, resp.text
+    events = _parse_sse(resp.text)
+    assert [e for e, _ in events] == ["meta", "text", "done"]
+    assert events[-1][1]["reply"] == "Hi from fallback"
+    assert len(captured["stream_calls"]) == 3  # primary x2, then fallback
+    assert captured["stream_calls"][2]["model"] == "gemini-3.5-flash-lite"
+    assert _usage_count(USER_S) == 1

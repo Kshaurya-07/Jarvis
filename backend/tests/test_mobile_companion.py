@@ -1810,6 +1810,35 @@ def test_mobile_companion_piece17_streaming_chat_js(client):
     assert "showStreamError" in js
 
 
+def test_mobile_companion_stream_error_before_content_falls_back(client):
+    """Regression (2026-12-10 00:15 IST): the stream endpoint died
+    with a TypeError before the first chunk, so every chat showed
+    'Something went wrong talking to Gemini' even though the
+    non-streaming path worked. An `error` event that arrives before
+    any reply text or tool work must fall back once to /api/chat —
+    the `meta` trace step does not count as content. An error after
+    text/tool events still shows the error with the partial text
+    kept (no fallback once content arrived)."""
+    res = client.get("/mobile/app.js")
+    assert res.status_code == 200
+    js = res.text
+
+    # The stream tracks whether any reply content arrived yet.
+    assert "let sawContent = false;" in js
+    # Text and tool events mark content as arrived.
+    assert "if (data.text) sawContent = true;" in js
+    # The `error` branch falls back when nothing arrived yet, and
+    # only shows the error once content exists.
+    error_branch = js.split('} else if (type === "error") {')[1].split("streamOutcome = { outcome:")[0]
+    assert "if (!sawContent)" in error_branch
+    assert "showStreamError(message)" in js
+    # The fallback outcome is still the single retry via /api/chat,
+    # and the caller still removes the empty bubble first.
+    assert '"fallback"' in js
+    assert "sendChatNonStreaming" in js
+    assert "if (streamBubble) streamBubble.remove();" in js
+
+
 def test_mobile_companion_piece17_trace_panel_js(client):
     """Verify the Piece 17 trace panel wiring in app.js: steps come
     only from real SSE events (meta first step, tool calls pending

@@ -2833,12 +2833,15 @@ document.addEventListener("DOMContentLoaded", () => {
     //   { outcome: "done", data } — `done` arrived; the bubble is
     //     finalised with the authoritative reply + tool pills.
     //   { outcome: "fallback" } — nothing arrived yet and the stream
-    //     could not be read (network drop / no readable body); the
-    //     caller retries once via /api/chat. Usage is recorded only
-    //     on `done`, so this cannot double-charge.
+    //     could not be read (network drop / no readable body), OR an
+    //     `error` event arrived before any reply text or tool work;
+    //     the caller retries once via /api/chat. Usage is recorded
+    //     only on `done`, so this cannot double-charge. The `meta`
+    //     trace step does not count as content — it is not a reply.
     //   { outcome: "error-shown" } — an `error` event, or the stream
-    //     died after events arrived; the failure is already in the
-    //     chat (partial text kept, or the error shown as the reply).
+    //     died, AFTER reply text or tool work arrived; the failure
+    //     is already in the chat (partial text kept, or the error
+    //     shown as the reply).
     // Non-ok HTTP responses throw via the shared mapping (no
     // fallback — an HTTP error is a real answer from the server).
     // AbortError propagates to the caller's stop handling.
@@ -2868,6 +2871,7 @@ document.addEventListener("DOMContentLoaded", () => {
     let eventName = "";
     let dataLines = [];
     let eventsSeen = false;
+    let sawContent = false;
     let streamedText = "";
     let streamOutcome = null;
 
@@ -2909,6 +2913,7 @@ document.addEventListener("DOMContentLoaded", () => {
         );
       } else if (type === "text") {
         if (data && typeof data.text === "string") {
+          if (data.text) sawContent = true;
           streamedText += data.text;
           if (streamBody) {
             streamBody.innerHTML = formatMessageBody(streamedText);
@@ -2916,10 +2921,12 @@ document.addEventListener("DOMContentLoaded", () => {
           }
         }
       } else if (type === "tool_call") {
+        sawContent = true;
         const toolName = (data && data.tool_name) || "tool";
         const stepEl = traceAddStep("Called " + toolName, "pending");
         tracePendingToolSteps.push({ toolName, stepEl });
       } else if (type === "tool_result") {
+        sawContent = true;
         const toolName = data && data.tool_name;
         for (let i = tracePendingToolSteps.length - 1; i >= 0; i--) {
           if (tracePendingToolSteps[i].toolName === toolName) {
@@ -2935,11 +2942,22 @@ document.addEventListener("DOMContentLoaded", () => {
         traceFinishTurn();
         streamOutcome = { outcome: "done", data };
       } else if (type === "error") {
-        const message = (data && typeof data.message === "string" && data.message.trim())
-          ? data.message
-          : "Something went wrong — please try again.";
-        showStreamError(message);
-        streamOutcome = { outcome: "error-shown" };
+        if (!sawContent) {
+          // The stream died before producing any reply text or tool
+          // work (the `meta` trace step does not count): fall back
+          // once to the plain /api/chat path, exactly like a stream
+          // that never started. This is the safety net for a broken
+          // stream endpoint — the non-streaming path is the same
+          // model, same key, same budget. The caller removes the
+          // empty bubble and retries; nothing is shown yet.
+          streamOutcome = { outcome: "fallback" };
+        } else {
+          const message = (data && typeof data.message === "string" && data.message.trim())
+            ? data.message
+            : "Something went wrong — please try again.";
+          showStreamError(message);
+          streamOutcome = { outcome: "error-shown" };
+        }
       }
       // Unknown event types are ignored — never rendered as steps.
     };
@@ -3045,7 +3063,8 @@ document.addEventListener("DOMContentLoaded", () => {
       if (streamResult.outcome === "done") {
         await finishTurn(streamResult.data);
       } else if (streamResult.outcome === "fallback") {
-        // No SSE event arrived and the stream could not be read: one
+        // No reply content arrived and the stream could not be read,
+        // or an `error` event arrived before any text/tool work: one
         // retry over the plain /api/chat path, unchanged. Usage is
         // recorded only on `done`, so this cannot double-charge.
         if (streamBubble) streamBubble.remove();
