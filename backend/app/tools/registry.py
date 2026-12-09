@@ -257,11 +257,18 @@ class ToolRegistry:
             if not due_time or not isinstance(due_time, str):
                 raise ValueError("Argument 'due_time' is required and must be non-empty.")
             notes = args.get("notes")
-            return {
+            validated = {
                 "title": title.strip(),
                 "due_time": due_time.strip(),
                 "notes": str(notes).strip() if notes else None,
             }
+            # Piece 25: pass recurrence through; create_reminder validates
+            # it (weekly needs valid weekdays; invalid values error out).
+            if args.get("recurrence") is not None:
+                validated["recurrence"] = args.get("recurrence")
+            if args.get("recurrence_days") is not None:
+                validated["recurrence_days"] = args.get("recurrence_days")
+            return validated
 
         elif name == "list_reminders":
             inc_comp = args.get("include_completed", False)
@@ -704,6 +711,15 @@ tool_registry.register(
             "notes": {
                 "type": "STRING",
                 "description": "Optional notes or additional details.",
+            },
+            "recurrence": {
+                "type": "STRING",
+                "description": "Recurrence cadence: 'none' (one-time, default), 'daily', or 'weekly'.",
+            },
+            "recurrence_days": {
+                "type": "ARRAY",
+                "items": {"type": "INTEGER"},
+                "description": "Weekdays for weekly recurrence (Monday=0 .. Sunday=6). Required for 'weekly', ignored otherwise.",
             },
         },
         "required": ["title", "due_time"],

@@ -64,6 +64,13 @@ document.addEventListener("DOMContentLoaded", () => {
   const memoriesListEl = document.getElementById("memories-list");
   const remindersStatusEl = document.getElementById("reminders-status");
   const remindersListEl = document.getElementById("reminders-list");
+  // Piece 25: new-reminder form (Library → Reminders tab).
+  const newReminderForm = document.getElementById("new-reminder-form");
+  const newReminderTitleEl = document.getElementById("new-reminder-title");
+  const newReminderDueEl = document.getElementById("new-reminder-due");
+  const newReminderNotesEl = document.getElementById("new-reminder-notes");
+  const newReminderWeekdaysEl = document.getElementById("new-reminder-weekdays");
+  const newReminderStatusEl = document.getElementById("new-reminder-status");
   let libraryTab = "notes";
   let libraryLoaded = { notes: false, memories: false, reminders: false };
 
@@ -3531,7 +3538,10 @@ document.addEventListener("DOMContentLoaded", () => {
     item.className = "library-item";
     item.innerHTML =
       '<div class="library-item-head">' +
-        '<span class="library-item-title">' + escapeHtml(opts.title || "") + "</span>" +
+        '<span class="library-item-title-wrap">' +
+          '<span class="library-item-title">' + escapeHtml(opts.title || "") + "</span>" +
+          (opts.chip ? '<span class="library-item-chip">' + escapeHtml(opts.chip) + "</span>" : "") +
+        "</span>" +
         (opts.meta ? '<span class="library-item-meta">' + escapeHtml(opts.meta) + "</span>" : "") +
       "</div>" +
       (opts.body ? '<div class="library-item-body">' + escapeHtml(opts.body) + "</div>" : "") +
@@ -3673,6 +3683,109 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  // --- Piece 25: recurring reminders ---
+  // Short day names in Mon–Sun order; recurrence_days uses Mon=0..Sun=6.
+  const RECURRENCE_DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+  // Human label for a reminder's recurrence, from the server's fields.
+  // A missing recurrence means a one-time reminder ("none") — never
+  // invent a repeat. Weekly with no usable days falls back to "Weekly".
+  function recurrenceLabel(r) {
+    const recurrence = r && typeof r.recurrence === "string" ? r.recurrence : "none";
+    if (recurrence === "daily") return "Daily";
+    if (recurrence === "weekly") {
+      const days = Array.isArray(r.recurrence_days)
+        ? r.recurrence_days.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6).sort((a, b) => a - b)
+        : [];
+      if (days.length === 0) return "Weekly";
+      return days.map((d) => RECURRENCE_DAY_NAMES[d]).join(" · ");
+    }
+    return null;
+  }
+
+  function isRecurring(r) {
+    return !!r && (r.recurrence === "daily" || r.recurrence === "weekly");
+  }
+
+  // New-reminder form state: "none" | "daily" | "weekly", plus the
+  // selected weekday numbers (weekly only).
+  let newReminderRecurrence = "none";
+  const newReminderWeekdays = new Set();
+
+  function setNewReminderRecurrence(recurrence) {
+    newReminderRecurrence = recurrence;
+    document.querySelectorAll("#new-reminder-form [data-recurrence]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.recurrence === recurrence);
+    });
+    if (newReminderWeekdaysEl) {
+      newReminderWeekdaysEl.style.display = recurrence === "weekly" ? "" : "none";
+    }
+    if (recurrence !== "weekly") {
+      newReminderWeekdays.clear();
+      document.querySelectorAll("#new-reminder-weekdays [data-day]").forEach((btn) => btn.classList.remove("active"));
+    }
+  }
+
+  document.querySelectorAll("#new-reminder-form [data-recurrence]").forEach((btn) => {
+    btn.addEventListener("click", () => setNewReminderRecurrence(btn.dataset.recurrence));
+  });
+  document.querySelectorAll("#new-reminder-weekdays [data-day]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const day = Number(btn.dataset.day);
+      if (newReminderWeekdays.has(day)) {
+        newReminderWeekdays.delete(day);
+        btn.classList.remove("active");
+      } else {
+        newReminderWeekdays.add(day);
+        btn.classList.add("active");
+      }
+    });
+  });
+  if (newReminderForm) {
+    newReminderForm.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const title = newReminderTitleEl ? newReminderTitleEl.value.trim() : "";
+      const dueTime = newReminderDueEl ? newReminderDueEl.value.trim() : "";
+      const notes = newReminderNotesEl ? newReminderNotesEl.value.trim() : "";
+      if (!title || !dueTime) {
+        if (newReminderStatusEl) newReminderStatusEl.textContent = "Add a title and a due time.";
+        return;
+      }
+      if (newReminderRecurrence === "weekly" && newReminderWeekdays.size === 0) {
+        if (newReminderStatusEl) newReminderStatusEl.textContent = "Pick at least one weekday for a weekly reminder.";
+        return;
+      }
+      const body = { title, due_time: dueTime, notes: notes || null, recurrence: newReminderRecurrence };
+      if (newReminderRecurrence === "weekly") body.recurrence_days = [...newReminderWeekdays].sort((a, b) => a - b);
+      if (newReminderStatusEl) newReminderStatusEl.textContent = "Adding reminder…";
+      try {
+        const resp = await apiFetch("/api/reminders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.status === 401) {
+          if (newReminderStatusEl) newReminderStatusEl.textContent = "Sign in to create reminders.";
+          return;
+        }
+        if (!resp.ok) throw new Error(friendlyDetail(data.detail, "Couldn't create that reminder — please try again."));
+        // Success: clear the form (back to a one-time reminder) and
+        // reload the list. The status lives on the form's own line, so
+        // the list reload can't wipe it. The repeat label comes from
+        // the server's echo when present, else from what was sent.
+        newReminderForm.reset();
+        setNewReminderRecurrence("none");
+        const created = data && typeof data.recurrence === "string" ? data : body;
+        const label = recurrenceLabel(created);
+        if (newReminderStatusEl) newReminderStatusEl.textContent = label ? "Reminder added — repeats " + label + "." : "Reminder added.";
+        loadReminders();
+      } catch (err) {
+        if (newReminderStatusEl) newReminderStatusEl.textContent = "Couldn't create that reminder: " + err.message;
+      }
+    });
+  }
+
   async function loadReminders() {
     if (!remindersListEl) return;
     if (remindersStatusEl) remindersStatusEl.textContent = "Loading reminders…";
@@ -3681,6 +3794,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const resp = await apiFetch("/api/reminders?include_completed=true", { cache: "no-store" });
       if (resp.status === 401) {
         if (remindersStatusEl) remindersStatusEl.textContent = "Sign in to see your reminders.";
+        if (newReminderStatusEl) newReminderStatusEl.textContent = "Sign in to create reminders.";
         return;
       }
       if (!resp.ok) throw new Error("HTTP " + resp.status);
@@ -3699,7 +3813,17 @@ document.addEventListener("DOMContentLoaded", () => {
               try {
                 const done = await apiFetch("/api/reminders/" + encodeURIComponent(r.id) + "/complete", { method: "PATCH" });
                 if (!done.ok) throw new Error("HTTP " + done.status);
-                loadReminders();
+                const doneData = await done.json().catch(() => ({}));
+                // Completing a recurring reminder finishes this
+                // occurrence only — the server reschedules the series.
+                const recurring = isRecurring(doneData) || isRecurring(r);
+                await loadReminders();
+                if (recurring && remindersStatusEl && !remindersStatusEl.textContent) {
+                  const next = doneData.due_time || (doneData.due_at ? formatDateTime(doneData.due_at) : "");
+                  remindersStatusEl.textContent = next
+                    ? "Done for this occurrence — the series continues (next: " + next + ")."
+                    : "Done for this occurrence — the series continues.";
+                }
               } catch (_) {
                 alert("Couldn't complete that reminder — please try again.");
               }
@@ -3709,7 +3833,11 @@ document.addEventListener("DOMContentLoaded", () => {
         actions.push({
           label: "Delete",
           onClick: async () => {
-            if (!window.confirm("Delete this reminder ('" + r.title + "')?")) return;
+            // Deleting a recurring reminder stops the whole series.
+            const confirmText = isRecurring(r)
+              ? "Delete this recurring reminder ('" + r.title + "')? This stops the whole series."
+              : "Delete this reminder ('" + r.title + "')?";
+            if (!window.confirm(confirmText)) return;
             try {
               const del = await apiFetch("/api/reminders/" + encodeURIComponent(r.id), { method: "DELETE" });
               const data = await del.json().catch(() => ({}));
@@ -3727,6 +3855,7 @@ document.addEventListener("DOMContentLoaded", () => {
           title: (r.completed ? "✓ " : "") + r.title,
           body: r.notes || "",
           meta: r.due_time || "",
+          chip: recurrenceLabel(r),
           actions,
         }));
       });

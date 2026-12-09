@@ -1804,6 +1804,49 @@ textarea.settings-input {
   font-size: 0.8rem;
 }
 
+/* --- New reminder form (Piece 25) --- */
+.new-reminder-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  margin-bottom: 12px;
+}
+.new-reminder-form .key-status {
+  margin: 0;
+}
+.new-reminder-form .chips-row {
+  margin: 0;
+}
+.recurrence-picker {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* Recurrence chip on a library item (Piece 25): 999px pill, accent. */
+.library-item-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.library-item-chip {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+
 /* --- Connectors view --- */
 .connector-card {
   max-width: 640px;

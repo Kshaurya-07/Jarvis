@@ -190,3 +190,23 @@ def test_rule_no_write_gmail_or_calendar_tools():
     for t in all_tools:
         for f in forbidden_write:
             assert f not in t, f"Forbidden write tool detected: {t}"
+
+
+# --- Piece 25: briefing shows recurrence ---
+
+def test_daily_briefing_items_include_recurrence():
+    create_reminder(title="Morning gym", due_time="Today at 7 AM", recurrence="daily")
+    create_reminder(title="Team standup", due_time="Today at 10 AM",
+                    recurrence="weekly", recurrence_days=[0, 2, 4])
+    create_reminder(title="Dentist", due_time="Today at 5 PM")
+
+    res = asyncio.run(build_daily_briefing(include_web_summary=False))
+    assert res.success is True
+    items = {i["title"]: i for i in res.output["local_reminders"]["items"]}
+    assert items["Morning gym"]["recurrence"] == "daily"
+    assert items["Morning gym"]["recurrence_label"] == "Daily"
+    assert items["Team standup"]["recurrence"] == "weekly"
+    assert items["Team standup"]["recurrence_days"] == [0, 2, 4]
+    assert items["Team standup"]["recurrence_label"] == "Mon · Wed · Fri"
+    assert items["Dentist"]["recurrence"] == "none"
+    assert items["Dentist"]["recurrence_label"] == ""

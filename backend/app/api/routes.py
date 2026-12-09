@@ -865,6 +865,8 @@ async def create_reminder_endpoint(req: ReminderCreateRequest, user: UserIdentit
         title=req.title,
         due_time=req.due_time,
         notes=req.notes,
+        recurrence=req.recurrence,
+        recurrence_days=req.recurrence_days,
     )
     return ReminderResponse(**r)
 

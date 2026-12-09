@@ -1,5 +1,5 @@
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class ChatRequest(BaseModel):
@@ -164,6 +164,24 @@ class ReminderCreateRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=200, description="Title of the reminder.")
     due_time: str = Field(..., min_length=1, max_length=100, description="When the reminder is due.")
     notes: Optional[str] = Field(None, max_length=1000, description="Optional extra details.")
+    # Piece 25: recurrence — "none" (one-time, default), "daily", or
+    # "weekly" on the given weekdays (Monday=0 .. Sunday=6).
+    recurrence: str = Field("none", description="Recurrence cadence: 'none', 'daily', or 'weekly'.")
+    recurrence_days: Optional[List[int]] = Field(
+        None, description="Weekdays for weekly recurrence (Monday=0 .. Sunday=6). Required for 'weekly'.")
+
+    @model_validator(mode="after")
+    def _validate_recurrence(self):
+        # Shared validation with the create_reminder tool: weekly needs
+        # valid weekdays; anything invalid is a 422, never a silent
+        # default to another cadence. Normalised values are stored back
+        # (daily/none record no days).
+        from app.tools.reminders_tools import validate_recurrence
+
+        rec, days = validate_recurrence(self.recurrence, self.recurrence_days)
+        self.recurrence = rec
+        self.recurrence_days = days
+        return self
 
 
 class ReminderResponse(BaseModel):
@@ -178,6 +196,10 @@ class ReminderResponse(BaseModel):
     # Parsed due time (ISO-8601 UTC, Asia/Kolkata interpretation) or None
     # when the free-text due_time could not be parsed. Added in Piece 8.
     due_at: Optional[str] = None
+    # Piece 25: recurrence cadence + weekly weekdays (Mon=0..Sun=6).
+    # Old reminders without these fields load as one-time ("none", []).
+    recurrence: str = "none"
+    recurrence_days: List[int] = Field(default_factory=list)
 
 
 # --- Piece 8 Schemas (Push Notifications) ---

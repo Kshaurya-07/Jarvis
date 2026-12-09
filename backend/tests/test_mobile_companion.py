@@ -59,11 +59,11 @@ def test_mobile_service_worker_served(client):
     assert res.status_code == 200
     sw_code = res.text
 
-    # Caches app shell (v24: Piece 24 Capabilities view in the Companion
+    # Caches app shell (v25: Piece 25 recurring reminders in the Companion
     # — bump on each shell change so the new shell reaches
     # users instead of the old cached one).
-    assert "jarvis-mobile-v24" in sw_code
-    assert "jarvis-mobile-v23" not in sw_code
+    assert "jarvis-mobile-v25" in sw_code
+    assert "jarvis-mobile-v24" not in sw_code
     assert "manifest.webmanifest" in sw_code
 
     # Live network for API routes
@@ -2428,3 +2428,73 @@ def test_mobile_companion_piece24_capabilities_fixture_contract(client):
                       "send_device_command", "web_search"):
         assert f'"{tool_name}"' in js
     assert "future_fixture_tool" not in js
+
+
+def test_mobile_reminders_recurring_frontend(client):
+    """Piece 25: recurring reminders in the Companion — a creation form
+    with a recurrence picker, a recurrence chip on recurring rows, and
+    delete/complete wording that says what happens to the series."""
+    res = client.get("/mobile/")
+    assert res.status_code == 200
+    html = res.text
+
+    # New-reminder form at the top of the Library → Reminders tab.
+    assert 'id="new-reminder-form"' in html
+    assert 'id="new-reminder-title"' in html
+    assert 'id="new-reminder-due"' in html
+    assert 'id="new-reminder-notes"' in html
+    assert 'id="new-reminder-status"' in html
+    assert 'id="new-reminder-submit"' in html
+    # Recurrence picker: None / Daily / Weekly, plus Mon–Sun weekday
+    # chips (Mon=0..Sun=6) shown for Weekly.
+    assert 'data-recurrence="none"' in html
+    assert 'data-recurrence="daily"' in html
+    assert 'data-recurrence="weekly"' in html
+    assert 'id="new-reminder-weekdays"' in html
+    for day, name in enumerate(("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")):
+        assert f'data-day="{day}"' in html
+        assert f">{name}</button>" in html
+
+    js_res = client.get("/mobile/app.js")
+    assert js_res.status_code == 200
+    js = js_res.text
+
+    # The form POSTs title + free-text due time + notes + recurrence,
+    # with recurrence_days only for weekly.
+    assert "function recurrenceLabel" in js
+    assert "recurrence_days" in js
+    assert "recurrence: newReminderRecurrence" in js
+    assert 'body.recurrence_days = [...newReminderWeekdays]' in js
+    assert '"Sign in to create reminders."' in js
+    assert '"Reminder added."' in js
+    # Weekly with no weekday picked is refused before any request.
+    assert "Pick at least one weekday for a weekly reminder." in js
+
+    # Recurrence display: a chip slot on library items, daily label and
+    # Mon–Sun short day names joined with " · ". A missing recurrence
+    # is one-time ("none") — no chip is rendered for it.
+    assert "opts.chip" in js
+    assert "library-item-chip" in js
+    assert 'return "Daily"' in js
+    assert '"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"' in js
+    assert 'join(" · ")' in js
+    assert "chip: recurrenceLabel(r)" in js
+
+    # Delete says it stops the whole series for recurring reminders;
+    # one-time reminders keep the existing confirm text.
+    assert "Delete this recurring reminder ('" in js
+    assert "This stops the whole series." in js
+    assert "Delete this reminder ('" in js
+    # Complete says the series continues, with the rescheduled next
+    # due time from the PATCH response when the server returns one.
+    assert "Done for this occurrence — the series continues" in js
+    assert "(next: " in js
+    assert "doneData.due_time" in js
+
+    css_res = client.get("/mobile/style.css")
+    assert css_res.status_code == 200
+    css = css_res.text
+    # 999px pill chip + form card, in the existing design tokens.
+    assert ".new-reminder-form" in css
+    assert ".library-item-chip" in css
+    assert ".recurrence-picker" in css

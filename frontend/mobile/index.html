@@ -322,6 +322,30 @@
                 <div id="memories-list" class="library-list"></div>
               </div>
               <div class="tab-panel" id="library-panel-reminders" role="tabpanel" style="display: none;">
+                <!-- Piece 25: create a reminder here, with an optional
+                     repeat. Due time is free text, parsed server-side —
+                     the same as creating one in Chat. -->
+                <form id="new-reminder-form" class="new-reminder-form" autocomplete="off">
+                  <input id="new-reminder-title" class="settings-input" type="text" placeholder="Reminder title" maxlength="200" required aria-label="Reminder title">
+                  <input id="new-reminder-due" class="settings-input" type="text" placeholder="Due time — e.g. Tomorrow at 9am" maxlength="100" required aria-label="Due time">
+                  <input id="new-reminder-notes" class="settings-input" type="text" placeholder="Notes (optional)" maxlength="1000" aria-label="Notes (optional)">
+                  <div class="recurrence-picker" role="group" aria-label="Repeat">
+                    <button type="button" class="chip-btn active" data-recurrence="none">None</button>
+                    <button type="button" class="chip-btn" data-recurrence="daily">Daily</button>
+                    <button type="button" class="chip-btn" data-recurrence="weekly">Weekly</button>
+                  </div>
+                  <div id="new-reminder-weekdays" class="chips-row" style="display: none;" role="group" aria-label="Weekdays">
+                    <button type="button" class="chip-btn" data-day="0">Mon</button>
+                    <button type="button" class="chip-btn" data-day="1">Tue</button>
+                    <button type="button" class="chip-btn" data-day="2">Wed</button>
+                    <button type="button" class="chip-btn" data-day="3">Thu</button>
+                    <button type="button" class="chip-btn" data-day="4">Fri</button>
+                    <button type="button" class="chip-btn" data-day="5">Sat</button>
+                    <button type="button" class="chip-btn" data-day="6">Sun</button>
+                  </div>
+                  <button id="new-reminder-submit" class="btn-primary" type="submit">Add reminder</button>
+                  <p id="new-reminder-status" class="key-status" role="status"></p>
+                </form>
                 <p id="reminders-status" class="key-status"></p>
                 <div id="reminders-list" class="library-list"></div>
               </div>

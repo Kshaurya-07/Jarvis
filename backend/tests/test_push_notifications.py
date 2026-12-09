@@ -1223,3 +1223,199 @@ def test_scheduled_briefing_skips_unsubscribed_users(
                           "users_notified": 0, "sent": 0,
                           "failed": 0, "pruned": 0}
     assert calls == []
+
+
+# --- Piece 25: recurring reminders ---
+
+# Fixed "now" for next-occurrence tests: Wed 2026-12-09 05:00 UTC.
+NOW25 = datetime.datetime(2026, 12, 9, 5, 0, tzinfo=datetime.timezone.utc)
+
+
+def test_next_occurrence_daily():
+    from app.core.push_notifications import next_occurrence
+
+    assert next_occurrence("2026-12-09T04:30:00+00:00", "daily", [], NOW25) == \
+        "2026-12-10T04:30:00+00:00"
+
+
+def test_next_occurrence_daily_late_sweep_steps_forward():
+    from app.core.push_notifications import next_occurrence
+
+    # Fired 8 days ago; +1 day would still be past, so it steps forward
+    # to the next future day at the same time — never the past.
+    assert next_occurrence("2026-12-01T04:30:00+00:00", "daily", [], NOW25) == \
+        "2026-12-10T04:30:00+00:00"
+
+
+def test_next_occurrence_weekly_next_chosen_day():
+    from app.core.push_notifications import next_occurrence
+
+    # Fired Wed 2026-12-09 04:30 UTC; Mon/Wed/Fri -> next is Fri 12-11.
+    assert next_occurrence("2026-12-09T04:30:00+00:00", "weekly", [0, 2, 4], NOW25) == \
+        "2026-12-11T04:30:00+00:00"
+    # Only Monday chosen -> Mon 12-14.
+    assert next_occurrence("2026-12-09T04:30:00+00:00", "weekly", [0], NOW25) == \
+        "2026-12-14T04:30:00+00:00"
+
+
+def test_next_occurrence_weekly_same_weekday_is_next_week():
+    from app.core.push_notifications import next_occurrence
+
+    # Fired on a Wednesday and Wednesday is the only chosen day: the
+    # next occurrence is next Wednesday, not today.
+    assert next_occurrence("2026-12-09T04:30:00+00:00", "weekly", [2], NOW25) == \
+        "2026-12-16T04:30:00+00:00"
+
+
+def test_next_occurrence_weekly_late_sweep_steps_forward():
+    from app.core.push_notifications import next_occurrence
+
+    # Fired Wed 2026-11-04; Wednesdays only; the sweep is 5 weeks late,
+    # so it steps forward whole weeks to the next future Wednesday.
+    assert next_occurrence("2026-11-04T04:30:00+00:00", "weekly", [2], NOW25) == \
+        "2026-12-16T04:30:00+00:00"
+
+
+def test_next_occurrence_invalid_returns_none_never_raises():
+    from app.core.push_notifications import next_occurrence
+
+    assert next_occurrence("2026-12-09T04:30:00+00:00", "none", [], NOW25) is None
+    assert next_occurrence("2026-12-09T04:30:00+00:00", "yearly", [], NOW25) is None
+    assert next_occurrence("not a date", "daily", [], NOW25) is None
+    assert next_occurrence(None, "daily", [], NOW25) is None
+    assert next_occurrence("2026-12-09T04:30:00+00:00", "weekly", [], NOW25) is None
+    assert next_occurrence("2026-12-09T04:30:00+00:00", "weekly", [7], NOW25) is None
+    assert next_occurrence("2026-12-09T04:30:00+00:00", "weekly", None, NOW25) is None
+    assert next_occurrence(None, None, None, None) is None
+    # A naive due time is read as UTC.
+    assert next_occurrence("2026-12-09T04:30:00", "daily", [], NOW25) == \
+        "2026-12-10T04:30:00+00:00"
+
+
+def test_recurrence_label():
+    from app.core.push_notifications import recurrence_label
+
+    assert recurrence_label("daily", []) == "Daily"
+    assert recurrence_label("weekly", [0, 2, 4]) == "Mon · Wed · Fri"
+    assert recurrence_label("weekly", [4, 0, 2, 2]) == "Mon · Wed · Fri"
+    assert recurrence_label("none", []) == ""
+    assert recurrence_label(None, None) == ""
+    assert recurrence_label("yearly", []) == ""
+
+
+def _create_recurring(client, user, title, due_time, recurrence, days=None):
+    body = {"title": title, "due_time": due_time, "recurrence": recurrence}
+    if days is not None:
+        body["recurrence_days"] = days
+    res = client.post("/api/reminders", headers=_auth_headers(user), json=body)
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
+def _check_due(client, user):
+    pn._THROTTLE.clear()
+    res = client.post("/api/notifications/check-due", headers=_auth_headers(user))
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def test_check_due_reschedules_daily_and_fires_again(client, cloud, vapid, monkeypatch):
+    _subscribe(client, USER_A)
+    rem = _create_recurring(client, USER_A, "Daily meds", "2020-01-01T00:00", "daily")
+    assert rem["due_at"] == "2019-12-31T18:30:00+00:00"
+    calls = []
+    monkeypatch.setattr(pn, "send_push", lambda s, p: calls.append(p) or True)
+
+    first = _check_due(client, USER_A)
+    assert first["notified"] == [{"id": rem["id"], "title": "Daily meds"}]
+    assert len(calls) == 1
+
+    # Rescheduled, not completed: due_at is now in the future, same time.
+    after = client.get("/api/reminders", headers=_auth_headers(USER_A)).json()
+    assert len(after) == 1
+    assert after[0]["completed"] is False
+    assert after[0]["recurrence"] == "daily"
+    new_due = datetime.datetime.fromisoformat(after[0]["due_at"])
+    assert new_due > datetime.datetime.now(datetime.timezone.utc)
+    assert (new_due.hour, new_due.minute) == (18, 30)
+    # The once-only guard does NOT hold the id after rescheduling.
+    assert rem["id"] not in pn.notified_reminder_ids(USER_A)
+
+    # Second sweep notifies nothing: the next occurrence is not due yet.
+    assert _check_due(client, USER_A)["notified"] == []
+    assert len(calls) == 1
+
+    # Simulate time passing: force the next occurrence due again, and it
+    # fires a second time — the guard never blocks a new occurrence.
+    get_user_store().reschedule_reminder(USER_A, rem["id"], "2020-01-01T00:00:00+00:00")
+    second = _check_due(client, USER_A)
+    assert second["notified"] == [{"id": rem["id"], "title": "Daily meds"}]
+    assert len(calls) == 2
+
+
+def test_check_due_reschedules_weekly_to_chosen_day(client, cloud, vapid, monkeypatch):
+    _subscribe(client, USER_A)
+    rem = _create_recurring(client, USER_A, "Standup", "2020-01-01T00:00",
+                            "weekly", [0, 2, 4])
+    assert rem["due_at"] == "2019-12-31T18:30:00+00:00"  # a Tuesday
+    monkeypatch.setattr(pn, "send_push", lambda s, p: True)
+    assert _check_due(client, USER_A)["notified"] == [{"id": rem["id"], "title": "Standup"}]
+    after = client.get("/api/reminders", headers=_auth_headers(USER_A)).json()[0]
+    assert after["completed"] is False
+    nxt = datetime.datetime.fromisoformat(after["due_at"])
+    assert nxt > datetime.datetime.now(datetime.timezone.utc)
+    assert nxt.weekday() in (0, 2, 4)
+    assert (nxt.hour, nxt.minute) == (18, 30)
+
+
+def test_check_due_no_subscriptions_does_not_reschedule(client, cloud, vapid, monkeypatch):
+    rem = _create_recurring(client, USER_A, "Daily meds", "2020-01-01T00:00", "daily")
+    monkeypatch.setattr(pn, "send_push", lambda s, p: True)
+    data = _check_due(client, USER_A)
+    assert data["notified"] == []
+    # Still due with its original due_at: the next sweep retries it.
+    after = client.get("/api/reminders", headers=_auth_headers(USER_A)).json()[0]
+    assert after["due_at"] == "2019-12-31T18:30:00+00:00"
+    assert after["completed"] is False
+
+
+def test_delete_recurring_stops_series(client, cloud, vapid, monkeypatch):
+    from app.core.confirmation import confirmation_manager
+
+    _subscribe(client, USER_A)
+    rem = _create_recurring(client, USER_A, "Daily meds", "2020-01-01T00:00", "daily")
+    monkeypatch.setattr(pn, "send_push", lambda s, p: True)
+    assert _check_due(client, USER_A)["notified"] == [{"id": rem["id"], "title": "Daily meds"}]
+    # Delete with confirmation.
+    req = client.delete(f"/api/reminders/{rem['id']}", headers=_auth_headers(USER_A))
+    assert req.status_code == 200
+    assert req.json()["requires_confirmation"] is True
+    confirmation_manager.confirm_action(req.json()["confirmation_id"])
+    done = client.delete(
+        f"/api/reminders/{rem['id']}",
+        headers=_auth_headers(USER_A),
+        params={"confirmation_id": req.json()["confirmation_id"]})
+    assert done.status_code == 200
+    # Row gone: nothing left to fire.
+    assert client.get("/api/reminders", headers=_auth_headers(USER_A)).json() == []
+    assert _check_due(client, USER_A) == {
+        "checked": 0, "notified": [], "failed": 0, "pruned": 0, "throttled": False}
+
+
+def test_briefing_push_body_shows_recurrence():
+    out = {
+        "local_reminders": {"count": 3, "items": [
+            {"title": "Gym", "priority_status": "Due Today",
+             "recurrence": "daily", "recurrence_days": []},
+            {"title": "Standup", "priority_status": "Due Today",
+             "recurrence": "weekly", "recurrence_days": [0, 2, 4]},
+            {"title": "Dentist", "priority_status": "Due Today",
+             "recurrence": "none", "recurrence_days": []},
+        ]},
+        "local_notes": {"count": 0, "items": []},
+    }
+    body = pn.format_briefing_push_body(out)
+    assert body is not None
+    assert "Gym (repeats daily)" in body
+    assert "Standup (repeats Mon, Wed, Fri)" in body
+    assert "Dentist (repeats" not in body

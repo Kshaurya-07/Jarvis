@@ -51,15 +51,25 @@ async def build_daily_briefing(
         today_date_str = now.strftime("%Y-%m-%d")
 
         reminders_summary = []
+        # Piece 25: the recurrence label travels with each item so the
+        # briefing (and its push body) can show a recurring reminder
+        # with its cadence, not as a one-off.
+        from app.core.push_notifications import recurrence_label
+
         for r in active_reminders:
             due_lower = r.due_time.lower()
             is_today = "today" in due_lower or today_date_str in r.due_time
+            rec = getattr(r, "recurrence", "none") or "none"
+            days = getattr(r, "recurrence_days", []) or []
             reminders_summary.append({
                 "id": r.id,
                 "title": r.title,
                 "due_time": r.due_time,
                 "priority_status": "Due Today" if is_today else "Upcoming",
                 "notes": r.notes,
+                "recurrence": rec,
+                "recurrence_days": days,
+                "recurrence_label": recurrence_label(rec, days),
             })
 
         reminders_section = {

@@ -74,6 +74,11 @@ CREATE TABLE IF NOT EXISTS jarvis_reminders (
 -- free-text due_time stays the source of truth; due_at is derived from
 -- it at insert time and is NULL when it cannot be parsed.
 ALTER TABLE jarvis_reminders ADD COLUMN IF NOT EXISTS due_at TIMESTAMPTZ;
+-- Piece 25: recurrence. "none" (one-time) / "daily" / "weekly";
+-- recurrence_days is the JSON list of weekdays (Mon=0..Sun=6) for weekly.
+-- Existing rows get the one-time default, so old reminders are unchanged.
+ALTER TABLE jarvis_reminders ADD COLUMN IF NOT EXISTS recurrence TEXT NOT NULL DEFAULT 'none';
+ALTER TABLE jarvis_reminders ADD COLUMN IF NOT EXISTS recurrence_days JSONB NOT NULL DEFAULT '[]'::jsonb;
 CREATE TABLE IF NOT EXISTS jarvis_user_keys (
     user_ns TEXT PRIMARY KEY REFERENCES jarvis_users(user_ns) ON DELETE CASCADE,
     encrypted_key BYTEA NOT NULL,
@@ -308,6 +313,49 @@ def _paths_for(user):
 _DEVICE_OPEN_STATUSES = ("pending_confirmation", "queued", "delivered")
 
 
+def _normalise_pg_reminder(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalise one Postgres reminder row for API/tool callers.
+
+    Timestamps become ISO strings; ``recurrence`` defaults to "none"
+    (old rows predate the Piece 25 columns); ``recurrence_days`` is
+    always a list (psycopg returns JSONB as a list, but tolerate a JSON
+    string or NULL).
+    """
+    row["created_at"] = row["created_at"].isoformat() if row.get("created_at") else _utcnow_iso()
+    row["completed_at"] = row["completed_at"].isoformat() if row.get("completed_at") else None
+    row["due_at"] = row["due_at"].isoformat() if row.get("due_at") else None
+    row["recurrence"] = row.get("recurrence") or "none"
+    days = row.get("recurrence_days")
+    if isinstance(days, str):
+        try:
+            days = json.loads(days)
+        except Exception:
+            days = []
+    if not isinstance(days, list):
+        days = []
+    row["recurrence_days"] = [d for d in days
+                              if isinstance(d, int) and not isinstance(d, bool)
+                              and 0 <= d <= 6]
+    return row
+
+
+def _clear_notified_mark(store, user, reminder_id: str) -> None:
+    """Remove a reminder id from the user's push-notified list.
+
+    Used when a recurring reminder is rescheduled (on fire or on
+    complete): the next occurrence must be allowed to fire, and the
+    once-only guard is keyed by reminder id. Never raises — a settings
+    failure must not break completing a reminder.
+    """
+    try:
+        ids = store.get_setting(user, "push_notified_reminder_ids")
+        if isinstance(ids, list) and reminder_id in ids:
+            store.set_setting(user, "push_notified_reminder_ids",
+                              [i for i in ids if i != reminder_id])
+    except Exception:
+        return
+
+
 class UserStore:
     """Interface every storage backend implements (all methods user-scoped)."""
 
@@ -343,10 +391,17 @@ class UserStore:
     def list_reminders(self, user: UserIdentity, include_completed: bool = False) -> List[Dict[str, Any]]:
         raise NotImplementedError
 
-    def add_reminder(self, user: UserIdentity, title: str, due_time: str, notes: Optional[str]) -> Dict[str, Any]:
+    def add_reminder(self, user: UserIdentity, title: str, due_time: str, notes: Optional[str],
+                     recurrence: str = "none", recurrence_days: Optional[List[int]] = None) -> Dict[str, Any]:
         raise NotImplementedError
 
     def complete_reminder(self, user: UserIdentity, reminder_id: str) -> Optional[Dict[str, Any]]:
+        raise NotImplementedError
+
+    def reschedule_reminder(self, user: UserIdentity, reminder_id: str, next_due_at_iso: str) -> Optional[Dict[str, Any]]:
+        """Move a recurring reminder to its next occurrence (due_at AND
+        due_time set to ``next_due_at_iso``), leaving it active. Returns
+        the updated reminder, or None when the id is unknown."""
         raise NotImplementedError
 
     def delete_reminder(self, user: UserIdentity, reminder_id: str) -> bool:
@@ -629,11 +684,23 @@ class FileUserStore(UserStore):
     def list_reminders(self, user, include_completed=False):
         return [r.model_dump() for r in self._rem_storage(user).list_all(include_completed=include_completed)]
 
-    def add_reminder(self, user, title, due_time, notes):
-        return self._rem_storage(user).add(title=title, due_time=due_time, notes=notes).model_dump()
+    def add_reminder(self, user, title, due_time, notes, recurrence="none", recurrence_days=None):
+        return self._rem_storage(user).add(
+            title=title, due_time=due_time, notes=notes,
+            recurrence=recurrence, recurrence_days=recurrence_days).model_dump()
 
     def complete_reminder(self, user, reminder_id):
         r = self._rem_storage(user).complete(reminder_id)
+        if r is None:
+            return None
+        # Piece 25: a rescheduled recurring occurrence (still active)
+        # must be allowed to fire again — clear its notified mark.
+        if not r.completed and r.recurrence in ("daily", "weekly"):
+            _clear_notified_mark(self, user, reminder_id)
+        return r.model_dump()
+
+    def reschedule_reminder(self, user, reminder_id, next_due_at_iso):
+        r = self._rem_storage(user).reschedule(reminder_id, next_due_at_iso)
         return r.model_dump() if r else None
 
     def delete_reminder(self, user, reminder_id):
@@ -1479,27 +1546,27 @@ class PostgresUserStore(UserStore):
         return n or 0
 
     # reminders
+    _PG_REMINDER_COLS = ("id, title, due_time, notes, completed, created_at, "
+                         "completed_at, due_at, recurrence, recurrence_days")
+
     def list_reminders(self, user, include_completed=False):
-        sql = ("SELECT id, title, due_time, notes, completed, created_at, completed_at, due_at "
+        sql = (f"SELECT {self._PG_REMINDER_COLS} "
                "FROM jarvis_reminders WHERE user_ns=%s")
         params: list = [user.namespace]
         if not include_completed:
             sql += " AND completed = FALSE"
         sql += " ORDER BY created_at"
         rows = self._fetch(sql, tuple(params))
-        out = []
-        for r in rows:
-            r["created_at"] = r["created_at"].isoformat() if r.get("created_at") else _utcnow_iso()
-            r["completed_at"] = r["completed_at"].isoformat() if r.get("completed_at") else None
-            r["due_at"] = r["due_at"].isoformat() if r.get("due_at") else None
-            out.append(r)
-        return out
+        return [_normalise_pg_reminder(r) for r in rows]
 
-    def add_reminder(self, user, title, due_time, notes):
-        # Local import: push_notifications imports this module's
-        # get_user_store, so a top-level import would be a cycle.
+    def add_reminder(self, user, title, due_time, notes, recurrence="none", recurrence_days=None):
+        # Local imports: push_notifications imports this module's
+        # get_user_store, and reminders_tools is imported lazily by the
+        # file store — top-level imports here would risk cycles.
         from app.core.push_notifications import parse_due_time
+        from app.tools.reminders_tools import validate_recurrence
 
+        rec, days = validate_recurrence(recurrence, recurrence_days)
         rid = f"rem_{secrets.token_hex(4)}"
         now = _utcnow_iso()
         due_at = parse_due_time(due_time.strip())
@@ -1509,25 +1576,58 @@ class PostgresUserStore(UserStore):
             (user.namespace, user.email, user.name),
         )
         self._exec(
-            "INSERT INTO jarvis_reminders (id, user_ns, title, due_time, notes, due_at) VALUES (%s, %s, %s, %s, %s, %s)",
-            (rid, user.namespace, title.strip(), due_time.strip(), notes.strip() if notes else None, due_at),
+            "INSERT INTO jarvis_reminders (id, user_ns, title, due_time, notes, due_at, recurrence, recurrence_days) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            (rid, user.namespace, title.strip(), due_time.strip(),
+             notes.strip() if notes else None, due_at, rec, json.dumps(days)),
         )
         return {"id": rid, "title": title.strip(), "due_time": due_time.strip(),
                 "notes": notes.strip() if notes else None, "completed": False,
-                "created_at": now, "completed_at": None, "due_at": due_at}
+                "created_at": now, "completed_at": None, "due_at": due_at,
+                "recurrence": rec, "recurrence_days": days}
+
+    def reschedule_reminder(self, user, reminder_id, next_due_at_iso):
+        """Move a recurring reminder to its next occurrence: due_at AND
+        due_time both become the next occurrence ISO string, so the list
+        shows the next due time honestly. Leaves it active."""
+        row = self._exec(
+            f"UPDATE jarvis_reminders SET due_time=%s, due_at=%s, completed=FALSE, completed_at=NULL "
+            f"WHERE user_ns=%s AND id=%s RETURNING {self._PG_REMINDER_COLS}",
+            (next_due_at_iso, next_due_at_iso, user.namespace, reminder_id),
+            fetch_one=True,
+        )
+        if not row:
+            return None
+        return _normalise_pg_reminder(row)
 
     def complete_reminder(self, user, reminder_id):
+        # Piece 25: completing a recurring reminder finishes THIS
+        # occurrence only — the series keeps going. It is rescheduled to
+        # its next occurrence and stays active (completed=False), because
+        # setting completed=True would kill the whole series. A recurring
+        # reminder whose due time cannot be parsed has no next occurrence
+        # to advance to, so it completes like a one-time reminder.
+        row = self.get_reminder(user, reminder_id)
+        if not row:
+            return None
+        if row.get("recurrence") in ("daily", "weekly") and row.get("due_at"):
+            from app.core.push_notifications import next_occurrence
+
+            nxt = next_occurrence(row["due_at"], row["recurrence"],
+                                  row.get("recurrence_days"))
+            if nxt:
+                rescheduled = self.reschedule_reminder(user, reminder_id, nxt)
+                if rescheduled is not None:
+                    _clear_notified_mark(self, user, reminder_id)
+                    return rescheduled
         row = self._exec(
             "UPDATE jarvis_reminders SET completed=TRUE, completed_at=now() "
-            "WHERE user_ns=%s AND id=%s RETURNING id, title, due_time, notes, completed, created_at, completed_at, due_at",
+            f"WHERE user_ns=%s AND id=%s RETURNING {self._PG_REMINDER_COLS}",
             (user.namespace, reminder_id), fetch_one=True,
         )
         if not row:
             return None
-        row["created_at"] = row["created_at"].isoformat() if row.get("created_at") else _utcnow_iso()
-        row["completed_at"] = row["completed_at"].isoformat() if row.get("completed_at") else None
-        row["due_at"] = row["due_at"].isoformat() if row.get("due_at") else None
-        return row
+        return _normalise_pg_reminder(row)
 
     def delete_reminder(self, user, reminder_id):
         n = self._exec("DELETE FROM jarvis_reminders WHERE user_ns=%s AND id=%s",
@@ -1536,17 +1636,13 @@ class PostgresUserStore(UserStore):
 
     def get_reminder(self, user, reminder_id):
         rows = self._fetch(
-            "SELECT id, title, due_time, notes, completed, created_at, completed_at, due_at "
+            f"SELECT {self._PG_REMINDER_COLS} "
             "FROM jarvis_reminders WHERE user_ns=%s AND id=%s",
             (user.namespace, reminder_id),
         )
         if not rows:
             return None
-        r = rows[0]
-        r["created_at"] = r["created_at"].isoformat() if r.get("created_at") else _utcnow_iso()
-        r["completed_at"] = r["completed_at"].isoformat() if r.get("completed_at") else None
-        r["due_at"] = r["due_at"].isoformat() if r.get("due_at") else None
-        return r
+        return _normalise_pg_reminder(rows[0])
 
     # BYOK key
     def save_key(self, user, encrypted, hint):

@@ -238,6 +238,100 @@ def parse_due_time(due_time: Any, now: Optional[datetime.datetime] = None) -> Op
 
 
 # ---------------------------------------------------------------------------
+# Piece 25: recurring reminders — next-occurrence computation
+# ---------------------------------------------------------------------------
+
+_WEEKDAY_SHORT = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+
+def recurrence_label(recurrence, recurrence_days) -> str:
+    """Short human label for a reminder's recurrence: "" (one-time),
+    "Daily", or e.g. "Mon · Wed · Fri" for weekly. Never raises."""
+    try:
+        rec = "none" if recurrence is None else str(recurrence).strip().lower()
+        if rec == "daily":
+            return "Daily"
+        if rec == "weekly" and isinstance(recurrence_days, list):
+            days = sorted({d for d in recurrence_days
+                           if isinstance(d, int) and not isinstance(d, bool)
+                           and 0 <= d <= 6})
+            if days:
+                return " · ".join(_WEEKDAY_SHORT[d] for d in days)
+        return ""
+    except Exception:
+        return ""
+
+
+def next_occurrence(due_at_iso, recurrence, recurrence_days,
+                    now: Optional[datetime.datetime] = None) -> Optional[str]:
+    """Next occurrence of a recurring reminder, as ISO-8601 UTC.
+
+    ``due_at_iso`` is the occurrence that just fired (or the current
+    due time, when completing an occurrence early). Rules:
+
+    * daily — the fired due time + 1 day, same wall-clock time.
+    * weekly — the next date whose weekday (Mon=0..Sun=6) is in
+      ``recurrence_days``, strictly after the fired occurrence's date
+      (so the same weekday means next week, not today), same
+      wall-clock time.
+    * If the computed next occurrence is still in the past relative to
+      ``now`` (a sweep ran late), keep stepping forward until it is in
+      the future.
+
+    Returns None for a non-recurring cadence, an unparseable due time,
+    or an invalid weekly day list. Never raises.
+    """
+    try:
+        rec = "none" if recurrence is None else str(recurrence).strip().lower()
+        if rec not in ("daily", "weekly"):
+            return None
+        if not isinstance(due_at_iso, str) or not due_at_iso.strip():
+            return None
+        due_dt = datetime.datetime.fromisoformat(due_at_iso.strip())
+        if due_dt.tzinfo is None:
+            due_dt = due_dt.replace(tzinfo=datetime.timezone.utc)
+        if now is None:
+            now = datetime.datetime.now(datetime.timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=datetime.timezone.utc)
+
+        if rec == "daily":
+            nxt = due_dt + datetime.timedelta(days=1)
+            if nxt <= now:
+                # Step forward in whole days instead of one at a time,
+                # so a reminder missed for months still lands quickly.
+                days = (now - nxt).days + 1
+                nxt = nxt + datetime.timedelta(days=days)
+            return nxt.astimezone(datetime.timezone.utc).isoformat()
+
+        # weekly
+        if not isinstance(recurrence_days, list) or not recurrence_days:
+            return None
+        days = sorted({d for d in recurrence_days
+                       if isinstance(d, int) and not isinstance(d, bool)
+                       and 0 <= d <= 6})
+        if not days:
+            return None
+        base_date = due_dt.date()
+        best = None
+        for d in days:
+            ahead = (d - base_date.weekday()) % 7
+            if ahead == 0:
+                ahead = 7  # strictly after the fired occurrence's date
+            candidate = base_date + datetime.timedelta(days=ahead)
+            if best is None or candidate < best:
+                best = candidate
+        nxt = datetime.datetime.combine(
+            best, due_dt.time(), tzinfo=datetime.timezone.utc)
+        if nxt <= now:
+            weeks = ((now - nxt).days // 7) + 1
+            nxt = nxt + datetime.timedelta(weeks=weeks)
+        return nxt.astimezone(datetime.timezone.utc).isoformat()
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------------------
 # Subscription storage (per-user settings in the store)
 # ---------------------------------------------------------------------------
 
@@ -342,6 +436,19 @@ def mark_reminder_notified(user, reminder_id: str) -> None:
         _get_store().set_setting(user, _PUSH_NOTIFIED_KEY, ids)
 
 
+def clear_reminder_notified(user, reminder_id: str) -> None:
+    """Remove a reminder id from the notified list, so a later occurrence
+    of the same (rescheduled) reminder may fire again. Idempotent: a
+    no-op when the id is not in the list. Never raises."""
+    try:
+        ids = notified_reminder_ids(user)
+        if reminder_id in ids:
+            ids = [i for i in ids if i != reminder_id]
+            _get_store().set_setting(user, _PUSH_NOTIFIED_KEY, ids)
+    except Exception:
+        return
+
+
 # ---------------------------------------------------------------------------
 # Piece 15: daily-briefing notifications (Phase 1 — manual send only)
 # ---------------------------------------------------------------------------
@@ -416,12 +523,21 @@ def format_briefing_push_body(briefing_output: Any) -> Optional[str]:
     items = reminders.get("items") or []
     if not isinstance(items, list):
         items = []
-    due_today = [
-        str(i.get("title", "")).strip()
-        for i in items
-        if isinstance(i, dict) and i.get("priority_status") == "Due Today"
-        and str(i.get("title", "")).strip()
-    ]
+    due_today = []
+    for i in items:
+        if not isinstance(i, dict) or i.get("priority_status") != "Due Today":
+            continue
+        title = str(i.get("title", "")).strip()
+        if not title:
+            continue
+        # Piece 25: a recurring reminder is shown with its cadence, not
+        # as a one-off — "(repeats daily)" / "(repeats Mon, Wed, Fri)".
+        label = recurrence_label(i.get("recurrence"), i.get("recurrence_days"))
+        if label == "Daily":
+            title = f"{title} (repeats daily)"
+        elif label:
+            title = f"{title} (repeats {label.replace(' · ', ', ')})"
+        due_today.append(title)
     upcoming = len(items) - len(due_today)
     notes_count = notes.get("count") or 0
     if isinstance(notes_count, str):
@@ -592,8 +708,36 @@ def check_due_reminders(user) -> Dict[str, Any]:
                 subs = list_subscriptions(user)
                 pruned += 1
         if sent_any:
-            mark_reminder_notified(user, rid)
-            already.add(rid)
+            # Piece 25: a recurring reminder is rescheduled to its next
+            # occurrence instead of being marked done. How the once-only
+            # guard distinguishes occurrences: the guard is keyed by
+            # reminder id, and a rescheduled reminder has a NEW future
+            # due_at, so clearing the id from the notified list after
+            # rescheduling makes the next occurrence a distinct firing —
+            # the guard still blocks a second push for the same
+            # occurrence, and the next occurrence fires when it is due.
+            # If no next occurrence can be computed, fall back to the
+            # one-time path (mark notified). If the reschedule itself
+            # fails, do NOT mark: the reminder stays due and unmarked,
+            # so the next sweep retries it (same as a failed send).
+            recurrence = (reminder.get("recurrence") or "none")
+            rescheduled = False
+            reschedule_failed = False
+            if recurrence in ("daily", "weekly"):
+                nxt = next_occurrence(
+                    due_at, recurrence, reminder.get("recurrence_days"))
+                if nxt:
+                    try:
+                        store.reschedule_reminder(user, rid, nxt)
+                        clear_reminder_notified(user, rid)
+                        already.discard(rid)
+                        rescheduled = True
+                    except Exception:
+                        logger.warning("Recurring reminder reschedule failed.")
+                        reschedule_failed = True
+            if not rescheduled and not reschedule_failed:
+                mark_reminder_notified(user, rid)
+                already.add(rid)
             notified.append({"id": rid, "title": title})
     return {"checked": checked, "notified": notified, "failed": failed, "pruned": pruned}
 

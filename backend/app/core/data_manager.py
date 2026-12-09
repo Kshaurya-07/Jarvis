@@ -324,7 +324,9 @@ class UserDataManager:
                 store.delete_reminder(u, existing["id"])
         reminders_list = [Reminder(**r) for r in data.get("reminders", [])]
         for r in reminders_list:
-            store.add_reminder(u, title=r.title, due_time=r.due_time, notes=r.notes)
+            # Piece 25: a restored recurring reminder keeps its series.
+            store.add_reminder(u, title=r.title, due_time=r.due_time, notes=r.notes,
+                               recurrence=r.recurrence, recurrence_days=r.recurrence_days)
 
         # Restore memories
         store.clear_memories(u)
