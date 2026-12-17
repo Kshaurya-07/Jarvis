@@ -11,7 +11,9 @@ There is no shared server API key: every user brings their own Gemini key (free 
 ## Features
 
 - **Chat that remembers the thread** — Jarvis keeps your conversation history, so it can follow up and answer in context.
-- **Streaming replies, with "Watch it think"** — replies appear as they are written, with a live trace of what Jarvis is doing while it works.
+- **Streaming replies** — replies appear as they are written, so you can start reading before Jarvis has finished.
+- **Quick-action shortcuts** — save up to 20 prompts you use often and send any of them with one tap from the chat view.
+- **Recurring reminders and today's briefing** — reminders can repeat daily or weekly, and a Today's briefing card in the Companion lets you read the day's briefing and listen to it with the Listen button.
 - **35 tools** — files and notes, reminders, user-approved memory, web search, daily briefing, browser help on domains you approve, and read-only Google apps (Gmail, Calendar, Drive, Docs, Sheets, Slides, Contacts, Tasks, Forms).
 - **Wake word "Hey Jarvis"** — opt-in voice wake-up in the Companion. It listens only while the tab is open and only when you turn it on in Settings.
 - **Companion app** — the app at `/mobile/` (also `/companion/`): chat, voice input with spoken replies you can pause, replay, and follow with live progress, an editable transcript, stop control, a 3-step setup wizard, synced chat history, an installable app, and a virtual-human avatar that shows what Jarvis is doing right now.
@@ -24,7 +26,7 @@ There is no shared server API key: every user brings their own Gemini key (free 
 
 ## What's available now — and what's next
 
-- **Available now, in the cloud app** — chat with history, streaming replies, voice input with spoken replies, files and notes, reminders, memory, web search, daily briefing, browser help on domains you approve, read-only Google apps, push notifications, and the Chrome extension.
+- **Available now, in the cloud app** — chat with history, streaming replies, quick-action shortcuts, voice input with spoken replies, files and notes, reminders (including daily and weekly repeats), memory, web search, daily briefing, browser help on domains you approve, read-only Google apps, push notifications, and the Chrome extension.
 - **Available with a paired laptop** — phone → laptop commands, laptop → phone actions, and device controls (volume, brightness, Wi-Fi status).
 - **In development** — choosing between several paired devices (one laptop can be paired at a time today).
 
