@@ -8,7 +8,7 @@ Jarvis is a personal AI assistant that lives entirely in the cloud. Open the web
 
 There is no shared server API key: every user brings their own Gemini key (free from Google AI Studio), so nobody can spend anyone else’s quota.
 
-**Current status (December 2026):** Jarvis is live and usable today, and it is still in active development — it is not a finished product yet. The features listed below as available now are the ones you can use; anything still being worked on is marked as in development.
+**Current status (January 2027):** Jarvis is live and usable today, and it is still in active development — it is not a finished product yet. The features listed below as available now are the ones you can use; anything still being worked on is marked as in development.
 
 ## Features
 
